@@ -284,25 +284,38 @@ async def on_ready():
     description="하나철도공사 신규 직원을 등록합니다."
 )
 @app_commands.guild_only()
-@app_commands.rename(
-    employee_number="직원번호",
-    roblox_user_id="로블록스 사용자 ID",
-    department="소속 부서",
-    position="직책",
-    grade="직급",
-    employment_status="재직 상태",
-    discord_user_id="디스코드 사용자 ID"
-)
 @app_commands.choices(
+    department=[
+        app_commands.Choice(name="경영본부", value="경영본부"),
+        app_commands.Choice(name="경영기획부", value="경영기획부"),
+        app_commands.Choice(name="경영지원본부", value="경영지원본부"),
+        app_commands.Choice(name="인사총무부", value="인사총무부"),
+        app_commands.Choice(name="재정회계부", value="재정회계부"),
+        app_commands.Choice(name="정보보안부", value="정보보안부"),
+        app_commands.Choice(name="여객사업본부", value="여객사업본부"),
+        app_commands.Choice(name="여객운영부", value="여객운영부"),
+        app_commands.Choice(name="여객서비스부", value="여객서비스부"),
+        app_commands.Choice(name="역무관리부", value="역무관리부"),
+        app_commands.Choice(name="물류사업본부", value="물류사업본부"),
+        app_commands.Choice(name="화물운송부", value="화물운송부"),
+        app_commands.Choice(name="물류운영부", value="물류운영부"),
+        app_commands.Choice(name="기술안전본부", value="기술안전본부"),
+        app_commands.Choice(name="철도기술부", value="철도기술부"),
+        app_commands.Choice(name="시설관리부", value="시설관리부"),
+        app_commands.Choice(name="안전관리부", value="안전관리부"),
+        app_commands.Choice(name="감사실", value="감사실"),
+        app_commands.Choice(name="홍보실", value="홍보실")
+    ],
     position=[
         app_commands.Choice(name="사장", value="사장"),
         app_commands.Choice(name="부사장", value="부사장"),
+        app_commands.Choice(name="상임이사", value="상임이사"),
+        app_commands.Choice(name="비상임이사", value="비상임이사"),
+        app_commands.Choice(name="상임감사", value="상임감사"),
         app_commands.Choice(name="본부장", value="본부장"),
-        app_commands.Choice(name="실장", value="실장"),
-        app_commands.Choice(name="부장", value="부장"),
-        app_commands.Choice(name="차장", value="차장"),
-        app_commands.Choice(name="팀장", value="팀장"),
-        app_commands.Choice(name="사원", value="사원")
+        app_commands.Choice(name="감사실장", value="감사실장"),
+        app_commands.Choice(name="홍보실장", value="홍보실장"),
+        app_commands.Choice(name="차장", value="차장")
     ],
     grade=[
         app_commands.Choice(name="1급", value="1급"),
@@ -617,20 +630,17 @@ async def employee_grade_change(
     description="직원의 직책을 변경합니다."
 )
 @app_commands.guild_only()
-@app_commands.rename(
-    employee_number="직원번호",
-    position="변경할 직책"
-)
 @app_commands.choices(
     position=[
         app_commands.Choice(name="사장", value="사장"),
         app_commands.Choice(name="부사장", value="부사장"),
+        app_commands.Choice(name="상임이사", value="상임이사"),
+        app_commands.Choice(name="비상임이사", value="비상임이사"),
+        app_commands.Choice(name="상임감사", value="상임감사"),
         app_commands.Choice(name="본부장", value="본부장"),
-        app_commands.Choice(name="실장", value="실장"),
-        app_commands.Choice(name="부장", value="부장"),
-        app_commands.Choice(name="차장", value="차장"),
-        app_commands.Choice(name="팀장", value="팀장"),
-        app_commands.Choice(name="사원", value="사원")
+        app_commands.Choice(name="감사실장", value="감사실장"),
+        app_commands.Choice(name="홍보실장", value="홍보실장"),
+        app_commands.Choice(name="차장", value="차장")
     ]
 )
 async def employee_position_change(
