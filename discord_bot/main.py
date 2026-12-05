@@ -315,20 +315,60 @@ async def on_ready():
             len(remaining_global)
         )
 
-        # 로컬 명령어 정의는 유지하고 지정된 서버에만 등록합니다.
+        # 지정 서버의 기존 명령어를 먼저 조회합니다.
         guild = discord.Object(id=int(GUILD_ID))
+        existing_guild = await bot.tree.fetch_commands(guild=guild)
+
+        logger.info(
+            "서버 명령어 삭제 전: %s개",
+            len(existing_guild)
+        )
+
+        # 서버에 등록된 명령어를 전부 비운 뒤 현재 코드의 명령어만 다시 등록합니다.
+        bot.tree.clear_commands(guild=guild)
+        await bot.tree.sync(guild=guild)
+
         bot.tree.copy_global_to(guild=guild)
         synced = await bot.tree.sync(guild=guild)
 
+        # Discord API에서 실제 등록 결과를 다시 조회해 검증합니다.
+        final_guild = await bot.tree.fetch_commands(guild=guild)
+        final_names = [
+            f"{command.name} (id={command.id}, type={command.type})"
+            for command in final_guild
+        ]
+
+        name_counts = {}
+        for command in final_guild:
+            key = (command.name, command.type)
+            name_counts[key] = name_counts.get(key, 0) + 1
+
+        duplicates = [
+            f"{name} / {command_type}: {count}개"
+            for (name, command_type), count in name_counts.items()
+            if count > 1
+        ]
+
         logger.info(
-            "서버 전용 명령어 동기화 완료: %s개 / 전역 명령어: %s개",
-            len(synced),
+            "서버 명령어 삭제 후 재등록 완료: %s개",
+            len(synced)
+        )
+        logger.info(
+            "Discord 실제 서버 명령어 목록: %s",
+            " | ".join(final_names) if final_names else "없음"
+        )
+        logger.info(
+            "서버 명령어 중복 검사: %s",
+            "중복 없음" if not duplicates else " / ".join(duplicates)
+        )
+        logger.info(
+            "전역 명령어 최종 확인: %s개",
             len(remaining_global)
         )
 
-        if remaining_global:
+        if remaining_global or duplicates:
             logger.error(
-                "전역 명령어가 남아 있습니다. Discord 응답을 확인해야 합니다."
+                "명령어 정리 후에도 잔여 항목 또는 중복이 발견되었습니다."
             )
 
     except Exception:
