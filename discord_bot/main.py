@@ -158,31 +158,50 @@ async def check_hr_permission(
 # =====================================================
 
 def get_error_message(data: dict) -> str:
-
     detail = data.get("detail", "알 수 없는 오류")
 
     if isinstance(detail, dict):
-        message = detail.get("message", "요청에 실패했습니다.")
+        parts = [
+            str(detail.get("message", "요청에 실패했습니다."))
+        ]
+
+        # Roblox Open Cloud API 오류를 Discord 응답에 표시합니다.
+        roblox_status = detail.get("roblox_status")
+        roblox_error = detail.get("roblox_error")
+        if roblox_status is not None:
+            parts.append(f"Roblox HTTP 상태 코드: {roblox_status}")
+        if roblox_error is not None:
+            if isinstance(roblox_error, (dict, list)):
+                roblox_error_text = json.dumps(
+                    roblox_error,
+                    ensure_ascii=False
+                )
+            else:
+                roblox_error_text = str(roblox_error)
+            parts.append(f"Roblox 상세 오류: {roblox_error_text[:1000]}")
+
+        # 연결 오류와 예상하지 못한 응답 형식도 표시합니다.
+        for key, label in (
+            ("reason", "연결 오류"),
+            ("response_fields", "응답 필드"),
+        ):
+            value = detail.get(key)
+            if value is not None:
+                parts.append(f"{label}: {value}")
+
         supabase_error = detail.get("supabase_error")
-
         if isinstance(supabase_error, dict):
-            code = supabase_error.get("code")
-            error_message = supabase_error.get("message")
-            hint = supabase_error.get("hint")
-            details = supabase_error.get("details")
+            for key, label in (
+                ("code", "오류 코드"),
+                ("message", "상세 내용"),
+                ("details", "추가 정보"),
+                ("hint", "해결 힌트"),
+            ):
+                value = supabase_error.get(key)
+                if value:
+                    parts.append(f"{label}: {value}")
 
-            parts = [str(message)]
-            if code:
-                parts.append(f"오류 코드: {code}")
-            if error_message:
-                parts.append(f"상세 내용: {error_message}")
-            if details:
-                parts.append(f"추가 정보: {details}")
-            if hint:
-                parts.append(f"해결 힌트: {hint}")
-            detail = "\\n".join(parts)
-        else:
-            detail = message
+        detail = "\\n".join(parts)
 
     return str(detail)[:1800]
 
