@@ -276,137 +276,185 @@ async def on_ready():
 
 
 # =====================================================
-# 8. /직원등록
+# 8. /직원등록 - 한국어 모달 + 드롭다운
 # =====================================================
+
+DEPARTMENTS = [
+    "경영본부", "경영기획부", "경영지원본부", "인사총무부",
+    "재정회계부", "정보보안부", "여객사업본부", "여객운영부",
+    "여객서비스부", "역무관리부", "물류사업본부", "화물운송부",
+    "물류운영부", "기술안전본부", "철도기술부", "시설관리부",
+    "안전관리부", "감사실", "홍보실"
+]
+
+POSITIONS = [
+    "사장", "부사장", "상임이사", "비상임이사", "상임감사",
+    "본부장", "감사실장", "홍보실장", "차장"
+]
+
+GRADES = ["1급", "2급", "3급", "4급", "5급", "6급"]
+EMPLOYMENT_STATUSES = ["재직", "휴직", "퇴직", "대기"]
+
+
+class EmployeeRegisterModal(discord.ui.Modal, title="하나철도공사 직원 등록"):
+    employee_number = discord.ui.TextInput(
+        label="직원번호",
+        placeholder="예: HRC-2026-001",
+        max_length=32,
+        required=True
+    )
+    roblox_user_id = discord.ui.TextInput(
+        label="로블록스 사용자 ID",
+        placeholder="숫자로 된 Roblox 사용자 ID",
+        max_length=24,
+        required=True
+    )
+    discord_user_id = discord.ui.TextInput(
+        label="디스코드 사용자 ID (선택)",
+        placeholder="연결할 Discord 사용자 ID",
+        max_length=24,
+        required=False
+    )
+
+    async def on_submit(self, interaction: discord.Interaction):
+        try:
+            roblox_id = int(str(self.roblox_user_id).strip())
+            if roblox_id <= 0:
+                raise ValueError
+        except ValueError:
+            await interaction.response.send_message(
+                "올바른 로블록스 사용자 ID를 입력해 주세요.",
+                ephemeral=True
+            )
+            return
+
+        view = EmployeeRegisterSelectView(
+            employee_number=str(self.employee_number).strip(),
+            roblox_user_id=roblox_id,
+            discord_user_id=str(self.discord_user_id).strip() or None
+        )
+        await interaction.response.send_message(
+            "아래 항목을 드롭다운에서 선택한 뒤 **직원 등록**을 눌러주세요.",
+            view=view,
+            ephemeral=True
+        )
+
+
+class EmployeeRegisterSelect(discord.ui.Select):
+    def __init__(self, parent, key, placeholder, values):
+        self.parent_view = parent
+        self.value_key = key
+        super().__init__(
+            placeholder=placeholder,
+            min_values=1,
+            max_values=1,
+            options=[
+                discord.SelectOption(label=value, value=value)
+                for value in values
+            ]
+        )
+
+    async def callback(self, interaction: discord.Interaction):
+        self.parent_view.selections[self.value_key] = self.values[0]
+        await interaction.response.defer()
+
+
+class EmployeeRegisterSelectView(discord.ui.View):
+    def __init__(self, employee_number, roblox_user_id, discord_user_id):
+        super().__init__(timeout=300)
+        self.employee_number = employee_number
+        self.roblox_user_id = roblox_user_id
+        self.discord_user_id = discord_user_id
+        self.selections = {}
+
+        self.add_item(EmployeeRegisterSelect(
+            self, "department", "소속 부서 선택", DEPARTMENTS
+        ))
+        self.add_item(EmployeeRegisterSelect(
+            self, "position", "직책 선택", POSITIONS
+        ))
+        self.add_item(EmployeeRegisterSelect(
+            self, "grade", "직급 선택", GRADES
+        ))
+        self.add_item(EmployeeRegisterSelect(
+            self, "employment_status", "재직 상태 선택", EMPLOYMENT_STATUSES
+        ))
+
+    @discord.ui.button(
+        label="직원 등록",
+        style=discord.ButtonStyle.success,
+        emoji="📝"
+    )
+    async def submit_registration(
+        self,
+        interaction: discord.Interaction,
+        button: discord.ui.Button
+    ):
+        required = ["department", "position", "grade", "employment_status"]
+        if any(key not in self.selections for key in required):
+            await interaction.response.send_message(
+                "소속 부서, 직책, 직급, 재직 상태를 모두 선택해 주세요.",
+                ephemeral=True
+            )
+            return
+
+        await interaction.response.defer(ephemeral=True)
+
+        payload = {
+            "employee_number": self.employee_number,
+            "roblox_user_id": self.roblox_user_id,
+            "department": self.selections["department"],
+            "position": self.selections["position"],
+            "grade": self.selections["grade"],
+            "employment_status": self.selections["employment_status"],
+            "discord_user_id": self.discord_user_id
+        }
+
+        status, data = await api_request(
+            "POST",
+            "/api/v1/employees",
+            payload
+        )
+
+        if status not in (200, 201):
+            await interaction.followup.send(
+                f"❌ 직원 등록 실패\n{get_error_message(data)}",
+                ephemeral=True
+            )
+            return
+
+        employee = data.get("employee")
+        if not employee:
+            await interaction.followup.send(
+                "직원 등록 응답을 확인할 수 없습니다.",
+                ephemeral=True
+            )
+            return
+
+        embed = employee_embed(employee)
+        embed.title = "✅ 직원 등록 완료"
+        embed.description = "하나철도공사 직원 등록이 완료되었습니다."
+        embed.color = discord.Color.green()
+
+        for child in self.children:
+            child.disabled = True
+
+        await interaction.followup.send(
+            embed=embed,
+            ephemeral=True
+        )
+
 
 @bot.tree.command(
     name="직원등록",
-    description="하나철도공사 신규 직원을 등록합니다."
+    description="한국어 입력 창을 열어 신규 직원을 등록합니다."
 )
 @app_commands.guild_only()
-@app_commands.choices(
-    department=[
-        app_commands.Choice(name="경영본부", value="경영본부"),
-        app_commands.Choice(name="경영기획부", value="경영기획부"),
-        app_commands.Choice(name="경영지원본부", value="경영지원본부"),
-        app_commands.Choice(name="인사총무부", value="인사총무부"),
-        app_commands.Choice(name="재정회계부", value="재정회계부"),
-        app_commands.Choice(name="정보보안부", value="정보보안부"),
-        app_commands.Choice(name="여객사업본부", value="여객사업본부"),
-        app_commands.Choice(name="여객운영부", value="여객운영부"),
-        app_commands.Choice(name="여객서비스부", value="여객서비스부"),
-        app_commands.Choice(name="역무관리부", value="역무관리부"),
-        app_commands.Choice(name="물류사업본부", value="물류사업본부"),
-        app_commands.Choice(name="화물운송부", value="화물운송부"),
-        app_commands.Choice(name="물류운영부", value="물류운영부"),
-        app_commands.Choice(name="기술안전본부", value="기술안전본부"),
-        app_commands.Choice(name="철도기술부", value="철도기술부"),
-        app_commands.Choice(name="시설관리부", value="시설관리부"),
-        app_commands.Choice(name="안전관리부", value="안전관리부"),
-        app_commands.Choice(name="감사실", value="감사실"),
-        app_commands.Choice(name="홍보실", value="홍보실")
-    ],
-    position=[
-        app_commands.Choice(name="사장", value="사장"),
-        app_commands.Choice(name="부사장", value="부사장"),
-        app_commands.Choice(name="상임이사", value="상임이사"),
-        app_commands.Choice(name="비상임이사", value="비상임이사"),
-        app_commands.Choice(name="상임감사", value="상임감사"),
-        app_commands.Choice(name="본부장", value="본부장"),
-        app_commands.Choice(name="감사실장", value="감사실장"),
-        app_commands.Choice(name="홍보실장", value="홍보실장"),
-        app_commands.Choice(name="차장", value="차장")
-    ],
-    grade=[
-        app_commands.Choice(name="1급", value="1급"),
-        app_commands.Choice(name="2급", value="2급"),
-        app_commands.Choice(name="3급", value="3급"),
-        app_commands.Choice(name="4급", value="4급"),
-        app_commands.Choice(name="5급", value="5급"),
-        app_commands.Choice(name="6급", value="6급")
-    ],
-    employment_status=[
-        app_commands.Choice(name="재직", value="재직"),
-        app_commands.Choice(name="휴직", value="휴직"),
-        app_commands.Choice(name="퇴직", value="퇴직"),
-        app_commands.Choice(name="대기", value="대기")
-    ]
-)
-async def employee_register(
-    interaction: discord.Interaction,
-    employee_number: str,
-    roblox_user_id: str,
-    department: str,
-    position: app_commands.Choice[str],
-    grade: app_commands.Choice[str],
-    employment_status: app_commands.Choice[str],
-    discord_user_id: str = None
-):
-
+async def employee_register(interaction: discord.Interaction):
     if not await check_hr_permission(interaction):
         return
 
-    await interaction.response.defer(
-        ephemeral=True
-    )
-
-    try:
-        roblox_id = int(roblox_user_id)
-
-        if roblox_id <= 0:
-            raise ValueError
-
-    except ValueError:
-        await interaction.followup.send(
-            "올바른 Roblox 사용자 ID를 입력하세요.",
-            ephemeral=True
-        )
-        return
-
-    payload = {
-        "employee_number": employee_number,
-        "roblox_user_id": roblox_id,
-        "department": department,
-        "position": position.value,
-        "grade": grade.value,
-        "employment_status": employment_status.value,
-        "discord_user_id": discord_user_id
-    }
-
-    status, data = await api_request(
-        "POST",
-        "/api/v1/employees",
-        payload
-    )
-
-    if status not in (200, 201):
-        await interaction.followup.send(
-            f"❌ 직원 등록 실패\n{get_error_message(data)}",
-            ephemeral=True
-        )
-        return
-
-    employee = data.get("employee")
-
-    if not employee:
-        await interaction.followup.send(
-            "직원 등록 응답을 확인할 수 없습니다.",
-            ephemeral=True
-        )
-        return
-
-    embed = employee_embed(employee)
-
-    embed.title = "✅ 직원 등록 완료"
-    embed.description = (
-        "하나철도공사 직원 등록이 완료되었습니다."
-    )
-    embed.color = discord.Color.green()
-
-    await interaction.followup.send(
-        embed=embed,
-        ephemeral=True
-    )
+    await interaction.response.send_modal(EmployeeRegisterModal())
 
 
 # =====================================================
