@@ -1,13 +1,25 @@
 -- HRC Roblox game server integration
 -- Place this Script in ServerScriptService.
--- In Creator Dashboard, create a Secret named HRC_ROBLOX_GAME_SECRET.
--- Enable HTTP Requests for the experience.
+-- Create a Roblox Secret named HRC_ROBLOX_GAME_SECRET in Creator Dashboard.
+-- Enable HTTP Requests for this experience.
 
 local Players = game:GetService("Players")
 local HttpService = game:GetService("HttpService")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
 local API_BASE_URL = "https://hrc-api-cg6m.onrender.com"
 local GAME_SECRET = HttpService:GetSecret("HRC_ROBLOX_GAME_SECRET")
+
+local feedbackEvent = ReplicatedStorage:FindFirstChild("HRCLinkFeedback")
+if not feedbackEvent then
+    feedbackEvent = Instance.new("RemoteEvent")
+    feedbackEvent.Name = "HRCLinkFeedback"
+    feedbackEvent.Parent = ReplicatedStorage
+end
+
+local function notify(player, message)
+    feedbackEvent:FireClient(player, message)
+end
 
 local function apiPost(path, payload)
     local response = HttpService:RequestAsync({
@@ -32,15 +44,14 @@ local function apiPost(path, payload)
     end
 
     if not response.Success then
-        error((decoded.detail and tostring(decoded.detail)) or "API request failed")
+        local detail = decoded.detail
+        if type(detail) == "table" then
+            detail = detail.message or HttpService:JSONEncode(detail)
+        end
+        error(tostring(detail or "API 요청에 실패했습니다."))
     end
 
     return decoded
-end
-
-local function tell(player, message)
-    -- Simple in-game feedback. Replace with a custom GUI later if desired.
-    player:Kick(message)
 end
 
 local function startLink(player)
@@ -52,28 +63,15 @@ local function startLink(player)
 
     if not ok then
         warn("[HRC Link] start failed: " .. tostring(result))
+        notify(player, "연동 코드 발급에 실패했습니다. 잠시 후 다시 시도하세요.")
         return
     end
 
-    print(string.format(
-        "[HRC Link] %s (%d) link code: %s",
-        player.Name,
-        player.UserId,
-        tostring(result.code)
-    ))
-    -- The code is sent through the player's private system message in chat.
-    local message = string.format(
-        "[하나철도공사] 연동 코드: %s | 10분 안에 Discord /연동확인 명령어에 입력하세요.",
-        tostring(result.code)
+    notify(
+        player,
+        "연동 코드: " .. tostring(result.code)
+            .. " | 10분 안에 Discord의 /연동확인 명령어에 입력하세요."
     )
-    pcall(function()
-        local TextChatService = game:GetService("TextChatService")
-        local channel = TextChatService:WaitForChild("TextChannels"):FindFirstChild("RBXGeneral")
-        if channel then
-            channel:DisplaySystemMessage(message)
-        end
-    end)
-    print("[HRC Link] " .. message)
 end
 
 local function completeLink(player, code)
@@ -86,17 +84,11 @@ local function completeLink(player, code)
 
     if not ok then
         warn("[HRC Link] complete failed for " .. player.Name .. ": " .. tostring(result))
+        notify(player, "계정 연동에 실패했습니다. 코드가 만료되었는지 확인하세요.")
         return
     end
 
-    local message = "[하나철도공사] Discord 계정 연동이 완료되었습니다."
-    pcall(function()
-        local TextChatService = game:GetService("TextChatService")
-        local channel = TextChatService:WaitForChild("TextChannels"):FindFirstChild("RBXGeneral")
-        if channel then
-            channel:DisplaySystemMessage(message)
-        end
-    end)
+    notify(player, "Discord 계정 연동이 완료되었습니다.")
     print(string.format(
         "[HRC Link] linked Roblox %d to Discord %s",
         player.UserId,
