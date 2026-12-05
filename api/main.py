@@ -661,6 +661,20 @@ async def finalize_roblox_link(
     if existing_roblox and str(existing_roblox[0]["discord_user_id"]) != discord_user_id:
         raise HTTPException(status_code=409, detail="이 Roblox 계정은 이미 다른 Discord 계정과 연결되어 있습니다.")
 
+    # 직원 명부에 다른 Discord 계정이 이미 연결되어 있는지도 먼저 확인한다.
+    employee_before = await supabase_get(
+        "employees",
+        {
+            "select": "employee_number,discord_user_id",
+            "roblox_user_id": f"eq.{roblox_user_id}",
+            "limit": "1"
+        }
+    )
+    if employee_before:
+        current_discord_id = employee_before[0].get("discord_user_id")
+        if current_discord_id and str(current_discord_id) != discord_user_id:
+            raise HTTPException(status_code=409, detail="직원 명부에 다른 Discord 계정이 이미 등록되어 있습니다.")
+
     link_data = {
         "discord_user_id": discord_user_id,
         "roblox_user_id": roblox_user_id,
@@ -678,18 +692,6 @@ async def finalize_roblox_link(
         await supabase_insert("roblox_account_links", link_data)
 
     # 직원으로 등록된 계정이면 직원 명부에도 Discord ID를 반영한다.
-    employee_before = await supabase_get(
-        "employees",
-        {
-            "select": "employee_number,discord_user_id",
-            "roblox_user_id": f"eq.{roblox_user_id}",
-            "limit": "1"
-        }
-    )
-    if employee_before:
-        current_discord_id = employee_before[0].get("discord_user_id")
-        if current_discord_id and str(current_discord_id) != discord_user_id:
-            raise HTTPException(status_code=409, detail="직원 명부에 다른 Discord 계정이 이미 등록되어 있습니다.")
     employees = await supabase_patch(
         "employees",
         {"roblox_user_id": f"eq.{roblox_user_id}"},
