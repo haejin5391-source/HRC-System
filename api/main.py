@@ -1,6 +1,8 @@
 
 import os
 import secrets
+import json
+from datetime import datetime, timedelta, timezone
 from typing import Optional
 
 import httpx
@@ -472,6 +474,341 @@ async def verify_employee(
         "verified": True,
         "message": "하나철도공사 직원 인증에 성공했습니다.",
         "employee": employee
+    }
+
+
+
+# =====================================================
+# 12. Roblox 계정 연동 및 그룹 역할 관리
+# =====================================================
+
+class DiscordLinkStartRequest(BaseModel):
+    discord_user_id: str = Field(min_length=1, max_length=32)
+
+
+class LinkCodeRequest(BaseModel):
+    code: str = Field(min_length=6, max_length=12)
+
+
+class GameLinkStartRequest(BaseModel):
+    roblox_user_id: int = Field(gt=0)
+
+
+class GameLinkCompleteRequest(BaseModel):
+    code: str = Field(min_length=6, max_length=12)
+    roblox_user_id: int = Field(gt=0)
+
+
+class DiscordLinkConfirmRequest(BaseModel):
+    code: str = Field(min_length=6, max_length=12)
+    discord_user_id: str = Field(min_length=1, max_length=32)
+
+
+class GroupRoleRequest(BaseModel):
+    employee_number: str = Field(min_length=1, max_length=30)
+    role_id: str = Field(min_length=1, max_length=40)
+
+
+async def require_roblox_game_secret(
+    x_roblox_game_secret: Optional[str] = Header(
+        default=None,
+        alias="x-roblox-game-secret"
+    )
+):
+    expected = get_env("ROBLOX_GAME_SECRET")
+    if not x_roblox_game_secret or not secrets.compare_digest(
+        x_roblox_game_secret, expected
+    ):
+        raise HTTPException(status_code=401, detail="Roblox 게임 서버 인증에 실패했습니다.")
+    return True
+
+
+def new_link_code() -> str:
+    return f"{secrets.randbelow(100000000):08d}"
+
+
+async def create_link_code(
+    flow: str,
+    discord_user_id: Optional[str] = None,
+    roblox_user_id: Optional[int] = None,
+    roblox_username: Optional[str] = None
+):
+    expires_at = (
+        datetime.now(timezone.utc) + timedelta(minutes=10)
+    ).isoformat()
+
+    for _ in range(5):
+        code = new_link_code()
+        try:
+            rows = await supabase_insert(
+                "roblox_link_codes",
+                {
+                    "code": code,
+                    "flow": flow,
+                    "discord_user_id": discord_user_id,
+                    "roblox_user_id": roblox_user_id,
+                    "roblox_username": roblox_username,
+                    "expires_at": expires_at
+                }
+            )
+            if rows:
+                return rows[0]
+        except HTTPException as error:
+            # 코드 중복일 때만 새 코드를 발급한다.
+            if error.status_code != 409:
+                raise
+
+    raise HTTPException(status_code=503, detail="인증 코드 발급에 실패했습니다. 다시 시도하세요.")
+
+
+async def consume_link_code(code: str):
+    url, _ = get_supabase_settings()
+    async with httpx.AsyncClient(timeout=20.0) as client:
+        response = await client.post(
+            f"{url}/rest/v1/rpc/consume_roblox_link_code",
+            headers=supabase_headers(),
+            json={"p_code": code}
+        )
+
+    if not response.is_success:
+        handle_supabase_error(response)
+
+    result = response.json()
+    if isinstance(result, list):
+        return result[0] if result else None
+    return result
+
+
+def get_roblox_role_map() -> dict:
+    raw = os.getenv("ROBLOX_ROLE_MAP_JSON", "{}")
+    try:
+        value = json.loads(raw)
+        return value if isinstance(value, dict) else {}
+    except json.JSONDecodeError:
+        return {}
+
+
+async def assign_roblox_group_role(
+    roblox_user_id: int,
+    role_id: str
+):
+    group_id = get_env("ROBLOX_GROUP_ID")
+    open_cloud_key = get_env("ROBLOX_OPEN_CLOUD_API_KEY")
+
+    # Roblox 문서상 membership_id 위치에는 user ID도 사용할 수 있다.
+    url = (
+        "https://apis.roblox.com/cloud/v2/groups/"
+        f"{group_id}/memberships/{roblox_user_id}:assignRole"
+    )
+    role_path = f"groups/{group_id}/roles/{role_id}"
+
+    async with httpx.AsyncClient(timeout=20.0) as client:
+        response = await client.post(
+            url,
+            headers={
+                "x-api-key": open_cloud_key,
+                "Content-Type": "application/json"
+            },
+            json={"role": role_path}
+        )
+
+    if not response.is_success:
+        try:
+            details = response.json()
+        except Exception:
+            details = response.text
+        raise HTTPException(
+            status_code=502,
+            detail={
+                "message": "Roblox 그룹 역할 지급에 실패했습니다.",
+                "roblox_status": response.status_code,
+                "roblox_error": details
+            }
+        )
+
+    try:
+        return response.json()
+    except Exception:
+        return {"success": True}
+
+
+async def finalize_roblox_link(
+    discord_user_id: str,
+    roblox_user_id: int
+):
+    roblox_user = await get_roblox_user(roblox_user_id)
+
+    link_rows = await supabase_insert(
+        "roblox_account_links",
+        {
+            "discord_user_id": discord_user_id,
+            "roblox_user_id": roblox_user_id,
+            "roblox_username": roblox_user["username"],
+            "verified_at": datetime.now(timezone.utc).isoformat()
+        }
+    )
+
+    # 직원으로 등록된 계정이면 직원 명부에도 Discord ID를 반영한다.
+    employees = await supabase_patch(
+        "employees",
+        {"roblox_user_id": f"eq.{roblox_user_id}"},
+        {"discord_user_id": discord_user_id}
+    )
+
+    role_assigned = False
+    role_assignment_note = "직원 직책에 연결된 자동 그룹 역할 설정이 없습니다."
+
+    if employees:
+        employee = employees[0]
+        role_id = get_roblox_role_map().get(employee.get("position"))
+        if role_id:
+            try:
+                await assign_roblox_group_role(
+                    roblox_user_id,
+                    str(role_id)
+                )
+                role_assigned = True
+                role_assignment_note = "직책에 지정된 Roblox 그룹 역할을 지급했습니다."
+            except HTTPException as error:
+                role_assignment_note = str(error.detail)
+
+    return {
+        "success": True,
+        "message": "Discord와 Roblox 계정 연동이 완료되었습니다.",
+        "discord_user_id": discord_user_id,
+        "roblox_user_id": roblox_user_id,
+        "roblox_username": roblox_user["username"],
+        "employee_found": bool(employees),
+        "group_role_assigned": role_assigned,
+        "group_role_message": role_assignment_note
+    }
+
+
+@app.post("/api/v1/roblox/link/discord/start")
+async def discord_link_start(
+    request: DiscordLinkStartRequest,
+    authenticated: bool = Depends(require_api_key)
+):
+    code_row = await create_link_code(
+        flow="discord_to_roblox",
+        discord_user_id=request.discord_user_id
+    )
+    return {
+        "success": True,
+        "code": code_row["code"],
+        "expires_in_seconds": 600,
+        "instruction": "Roblox 하나철도공사 게임에 접속해 !연동 코드 를 입력하세요."
+    }
+
+
+@app.post("/api/v1/roblox/link/game/start")
+async def game_link_start(
+    request: GameLinkStartRequest,
+    authenticated: bool = Depends(require_roblox_game_secret)
+):
+    user = await get_roblox_user(request.roblox_user_id)
+    code_row = await create_link_code(
+        flow="roblox_to_discord",
+        roblox_user_id=request.roblox_user_id,
+        roblox_username=user["username"]
+    )
+    return {
+        "success": True,
+        "code": code_row["code"],
+        "roblox_username": user["username"],
+        "expires_in_seconds": 600,
+        "instruction": "Discord에서 /연동확인 명령어로 코드를 입력하세요."
+    }
+
+
+@app.post("/api/v1/roblox/link/game/complete")
+async def game_link_complete(
+    request: GameLinkCompleteRequest,
+    authenticated: bool = Depends(require_roblox_game_secret)
+):
+    code_row = await consume_link_code(request.code)
+    if not code_row or code_row.get("flow") != "discord_to_roblox":
+        raise HTTPException(status_code=400, detail="만료되었거나 올바르지 않은 인증 코드입니다.")
+
+    if int(code_row.get("roblox_user_id") or 0) not in (0, request.roblox_user_id):
+        raise HTTPException(status_code=400, detail="인증 코드와 Roblox 계정이 일치하지 않습니다.")
+
+    return await finalize_roblox_link(
+        code_row["discord_user_id"],
+        request.roblox_user_id
+    )
+
+
+@app.post("/api/v1/roblox/link/discord/confirm")
+async def discord_link_confirm(
+    request: DiscordLinkConfirmRequest,
+    authenticated: bool = Depends(require_api_key)
+):
+    code_row = await consume_link_code(request.code)
+    if (
+        not code_row
+        or code_row.get("flow") != "roblox_to_discord"
+        or str(code_row.get("discord_user_id") or "") != ""
+    ):
+        # Roblox 게임에서 발급한 코드만 Discord에서 확인할 수 있다.
+        if not code_row or code_row.get("flow") != "roblox_to_discord":
+            raise HTTPException(status_code=400, detail="만료되었거나 올바르지 않은 인증 코드입니다.")
+
+    return await finalize_roblox_link(
+        request.discord_user_id,
+        int(code_row["roblox_user_id"])
+    )
+
+
+@app.get("/api/v1/roblox/link/status")
+async def roblox_link_status(
+    discord_user_id: str,
+    authenticated: bool = Depends(require_api_key)
+):
+    links = await supabase_get(
+        "roblox_account_links",
+        {
+            "select": "*",
+            "discord_user_id": f"eq.{discord_user_id}",
+            "limit": "1"
+        }
+    )
+    return {
+        "success": True,
+        "linked": bool(links),
+        "link": links[0] if links else None
+    }
+
+
+@app.post("/api/v1/roblox/group-role/assign")
+async def roblox_group_role_assign(
+    request: GroupRoleRequest,
+    authenticated: bool = Depends(require_api_key)
+):
+    employees = await supabase_get(
+        "employees",
+        {
+            "select": "employee_number,roblox_user_id,employee_name,position,employment_status",
+            "employee_number": f"eq.{request.employee_number}",
+            "limit": "1"
+        }
+    )
+    if not employees:
+        raise HTTPException(status_code=404, detail="직원을 찾을 수 없습니다.")
+
+    employee = employees[0]
+    if employee.get("employment_status") != "재직":
+        raise HTTPException(status_code=400, detail="재직 중인 직원에게만 그룹 역할을 지급할 수 있습니다.")
+
+    result = await assign_roblox_group_role(
+        int(employee["roblox_user_id"]),
+        request.role_id
+    )
+    return {
+        "success": True,
+        "message": "Roblox 그룹 역할 지급 요청이 완료되었습니다.",
+        "employee": employee,
+        "roblox_result": result
     }
 
 
