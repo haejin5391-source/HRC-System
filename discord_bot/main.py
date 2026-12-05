@@ -674,6 +674,148 @@ async def employee_position_change(
     )
 
 
+
+# =====================================================
+# 12. Roblox 계정 연동 및 그룹 역할 명령어
+# =====================================================
+
+@bot.tree.command(
+    name="로블록스연동",
+    description="Discord 계정과 Roblox 계정 연동을 시작합니다."
+)
+@app_commands.guild_only()
+async def roblox_link_start(interaction: discord.Interaction):
+    await interaction.response.defer(ephemeral=True)
+    status, data = await api_request(
+        "POST",
+        "/api/v1/roblox/link/discord/start",
+        {"discord_user_id": str(interaction.user.id)}
+    )
+    if status not in (200, 201):
+        await interaction.followup.send(
+            f"연동 코드 발급 실패\n{get_error_message(data)}",
+            ephemeral=True
+        )
+        return
+
+    code = data.get("code", "코드 확인 불가")
+    embed = discord.Embed(
+        title="Roblox 계정 연동",
+        description=(
+            "하나철도공사 Roblox 게임에 접속한 뒤 채팅에 "
+            + "!연동 " + str(code) + " 를 입력하세요.\n\n"
+            + "인증 코드: " + str(code) + "\n\n"
+            + "코드는 10분 후 만료되며 한 번만 사용할 수 있습니다."
+        ),
+        color=discord.Color.blue()
+    )
+    await interaction.followup.send(embed=embed, ephemeral=True)
+
+
+@bot.tree.command(
+    name="연동확인",
+    description="Roblox 게임에서 발급받은 인증 코드로 계정을 연결합니다."
+)
+@app_commands.guild_only()
+async def roblox_link_confirm(interaction: discord.Interaction, code: str):
+    await interaction.response.defer(ephemeral=True)
+    status, data = await api_request(
+        "POST",
+        "/api/v1/roblox/link/discord/confirm",
+        {"code": code.strip(), "discord_user_id": str(interaction.user.id)}
+    )
+    if status != 200:
+        await interaction.followup.send(
+            f"계정 연동 실패\n{get_error_message(data)}",
+            ephemeral=True
+        )
+        return
+
+    embed = discord.Embed(
+        title="Roblox 계정 연동 완료",
+        description=(
+            f"Roblox 사용자: {data.get('roblox_username', '-')}\n"
+            f"Roblox ID: {data.get('roblox_user_id', '-')}\n"
+            f"그룹 역할: {data.get('group_role_message', '확인 필요')}"
+        ),
+        color=discord.Color.green()
+    )
+    await interaction.followup.send(embed=embed, ephemeral=True)
+
+
+@bot.tree.command(
+    name="연동상태",
+    description="현재 Discord 계정의 Roblox 연동 상태를 확인합니다."
+)
+@app_commands.guild_only()
+async def roblox_link_status(interaction: discord.Interaction):
+    await interaction.response.defer(ephemeral=True)
+    endpoint = (
+        "/api/v1/roblox/link/status?discord_user_id="
+        + quote(str(interaction.user.id), safe="")
+    )
+    status, data = await api_request("GET", endpoint)
+    if status != 200:
+        await interaction.followup.send(
+            f"연동 상태 조회 실패\n{get_error_message(data)}",
+            ephemeral=True
+        )
+        return
+
+    link = data.get("link")
+    if not data.get("linked") or not link:
+        await interaction.followup.send(
+            "현재 연결된 Roblox 계정이 없습니다. /로블록스연동으로 시작할 수 있습니다.",
+            ephemeral=True
+        )
+        return
+
+    embed = discord.Embed(title="Roblox 계정 연동 상태", color=discord.Color.green())
+    embed.add_field(name="Roblox 사용자", value=link.get("roblox_username", "-"))
+    embed.add_field(name="Roblox ID", value=str(link.get("roblox_user_id", "-")))
+    embed.add_field(name="인증 일시", value=link.get("verified_at", "-"), inline=False)
+    await interaction.followup.send(embed=embed, ephemeral=True)
+
+
+@bot.tree.command(
+    name="그룹역할지급",
+    description="직원에게 Roblox 그룹 역할을 지급합니다. (인사담당자 전용)"
+)
+@app_commands.guild_only()
+async def roblox_group_role_assign(
+    interaction: discord.Interaction,
+    employee_number: str,
+    role_id: str
+):
+    if not await check_hr_permission(interaction):
+        return
+
+    await interaction.response.defer(ephemeral=True)
+    status, data = await api_request(
+        "POST",
+        "/api/v1/roblox/group-role/assign",
+        {"employee_number": employee_number, "role_id": role_id}
+    )
+    if status != 200:
+        await interaction.followup.send(
+            f"Roblox 그룹 역할 지급 실패\n{get_error_message(data)}",
+            ephemeral=True
+        )
+        return
+
+    employee = data.get("employee", {})
+    embed = discord.Embed(
+        title="Roblox 그룹 역할 지급 요청 완료",
+        description=(
+            f"직원: {employee.get('employee_name', '-')}\n"
+            f"직원번호: {employee_number}\n"
+            f"지급한 역할 ID: {role_id}"
+        ),
+        color=discord.Color.green()
+    )
+    await interaction.followup.send(embed=embed, ephemeral=True)
+
+
 # =====================================================
 # 12. 슬래시 명령어 오류 처리
 # =====================================================
