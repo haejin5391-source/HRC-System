@@ -620,6 +620,7 @@ async def assign_roblox_group_role(
         "x-api-key": open_cloud_key,
         "Content-Type": "application/json"
     }
+
     base_url = (
         "https://apis.roblox.com/cloud/v2/groups/"
         f"{group_id}/memberships"
@@ -627,7 +628,7 @@ async def assign_roblox_group_role(
     role_path = f"groups/{group_id}/roles/{role_id}"
 
     async with httpx.AsyncClient(timeout=20.0) as client:
-        # Roblox 사용자 ID로 그룹 멤버십을 먼저 조회합니다.
+        # Roblox 그룹 멤버십 조회
         try:
             membership_response = await client.get(
                 base_url,
@@ -638,6 +639,11 @@ async def assign_roblox_group_role(
                 }
             )
         except httpx.RequestError as error:
+            print(
+                "[HRC Roblox] Membership connection error:",
+                type(error).__name__,
+                str(error)
+            )
             raise HTTPException(
                 status_code=503,
                 detail={
@@ -651,6 +657,13 @@ async def assign_roblox_group_role(
                 details = membership_response.json()
             except Exception:
                 details = membership_response.text[:1000]
+
+            # API 키 등 인증 정보는 로그에 기록하지 않습니다.
+            print(
+                "[HRC Roblox] Membership API error:",
+                membership_response.status_code,
+                details
+            )
             raise HTTPException(
                 status_code=502,
                 detail={
@@ -660,7 +673,15 @@ async def assign_roblox_group_role(
                 }
             )
 
-        membership_data = membership_response.json()
+        try:
+            membership_data = membership_response.json()
+        except ValueError as error:
+            print("[HRC Roblox] Invalid membership JSON:", str(error))
+            raise HTTPException(
+                status_code=502,
+                detail="Roblox 멤버십 조회 응답을 해석할 수 없습니다."
+            )
+
         memberships = (
             membership_data.get("groupMemberships")
             or membership_data.get("memberships")
@@ -668,9 +689,26 @@ async def assign_roblox_group_role(
             or []
         )
 
+        if not isinstance(memberships, list):
+            print(
+                "[HRC Roblox] Unexpected membership response fields:",
+                list(membership_data.keys())
+            )
+            raise HTTPException(
+                status_code=502,
+                detail={
+                    "message": "Roblox 멤버십 응답 형식이 예상과 다릅니다.",
+                    "response_fields": list(membership_data.keys())
+                }
+            )
+
         matching_membership = None
         for membership in memberships:
+            if not isinstance(membership, dict):
+                continue
             member_user = membership.get("user", "")
+            if isinstance(member_user, dict):
+                member_user = member_user.get("path", "")
             if member_user == f"users/{roblox_user_id}":
                 matching_membership = membership
                 break
@@ -678,10 +716,12 @@ async def assign_roblox_group_role(
         if not matching_membership:
             raise HTTPException(
                 status_code=404,
-                detail="해당 Roblox 계정이 하나철도공사 그룹에 가입되어 있지 않습니다."
+                detail=(
+                    "해당 Roblox 계정이 하나철도공사 그룹에 "
+                    "가입되어 있지 않거나 멤버십 조회 결과에서 찾을 수 없습니다."
+                )
             )
 
-        # Open Cloud 응답의 membership 리소스 경로에서 실제 membership ID를 추출합니다.
         membership_path = (
             matching_membership.get("path")
             or matching_membership.get("name")
@@ -693,6 +733,10 @@ async def assign_roblox_group_role(
             membership_id = membership_path.rstrip("/").split("/")[-1]
 
         if not membership_id:
+            print(
+                "[HRC Roblox] Missing membership ID. Fields:",
+                list(matching_membership.keys())
+            )
             raise HTTPException(
                 status_code=502,
                 detail={
@@ -701,9 +745,7 @@ async def assign_roblox_group_role(
                 }
             )
 
-        assign_url = (
-            f"{base_url}/{membership_id}:assignRole"
-        )
+        assign_url = f"{base_url}/{membership_id}:assignRole"
 
         try:
             response = await client.post(
@@ -712,6 +754,11 @@ async def assign_roblox_group_role(
                 json={"role": role_path}
             )
         except httpx.RequestError as error:
+            print(
+                "[HRC Roblox] Role assignment connection error:",
+                type(error).__name__,
+                str(error)
+            )
             raise HTTPException(
                 status_code=503,
                 detail={
@@ -725,6 +772,12 @@ async def assign_roblox_group_role(
             details = response.json()
         except Exception:
             details = response.text[:1000]
+
+        print(
+            "[HRC Roblox] Role assignment API error:",
+            response.status_code,
+            details
+        )
         raise HTTPException(
             status_code=502,
             detail={
@@ -737,7 +790,10 @@ async def assign_roblox_group_role(
     try:
         return response.json()
     except Exception:
-        return {"success": True, "membership_id": str(membership_id)}
+        return {
+            "success": True,
+            "membership_id": str(membership_id)
+        }
 
 
 async def finalize_roblox_link(
