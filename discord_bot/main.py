@@ -262,34 +262,36 @@ async def on_ready():
     )
 
     try:
-        if GUILD_ID:
-            guild = discord.Object(
-                id=int(GUILD_ID)
+        if not GUILD_ID:
+            logger.error(
+                "GUILD_ID가 설정되지 않았습니다. "
+                "전역 명령어 동기화를 중단합니다."
             )
+            return
 
-            bot.tree.copy_global_to(
-                guild=guild
-            )
+        # 현재 등록된 명령어를 보관한 뒤,
+        # Discord에 남아 있는 전역 명령어를 모두 제거합니다.
+        global_commands = bot.tree.get_commands()
 
-            synced = await bot.tree.sync(
-                guild=guild
-            )
+        bot.tree.clear_commands(guild=None)
+        await bot.tree.sync()
 
-            logger.info(
-                "서버 명령어 %s개 동기화 완료",
-                len(synced)
-            )
+        # 로컬 명령어 정의를 복구한 다음 지정 서버에만 등록합니다.
+        for command in global_commands:
+            bot.tree.add_command(command)
 
-        else:
-            synced = await bot.tree.sync()
+        guild = discord.Object(id=int(GUILD_ID))
 
-            logger.info(
-                "전역 명령어 %s개 동기화 완료",
-                len(synced)
-            )
+        bot.tree.copy_global_to(guild=guild)
+        synced = await bot.tree.sync(guild=guild)
+
+        logger.info(
+            "전역 명령어 제거 완료 / 서버 전용 명령어 %s개 동기화 완료",
+            len(synced)
+        )
 
     except Exception:
-        logger.exception("명령어 동기화 실패")
+        logger.exception("서버 전용 명령어 동기화 실패")
 
 
 # =====================================================
