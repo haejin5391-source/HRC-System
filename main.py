@@ -1,540 +1,714 @@
 
 import os
-import secrets
-from typing import Optional
+import logging
+from urllib.parse import quote
 
-import httpx
-from fastapi import FastAPI, Header, HTTPException, Depends
-from pydantic import BaseModel, Field
+import aiohttp
+import discord
+from discord import app_commands
+from discord.ext import commands
 
 
 # =====================================================
 # 1. 기본 설정
 # =====================================================
 
-app = FastAPI(
-    title="Hana Railroad Corporation API",
-    description="하나철도공사 통합 운영 API",
-    version="1.3.1"
+BOT_TOKEN = os.getenv("DISCORD_TOKEN")
+
+API_BASE_URL = os.getenv(
+    "HRC_API_URL",
+    "https://hrc-api-cg6m.onrender.com"
+).rstrip("/")
+
+API_SECRET = os.getenv("HR_API_SECRET")
+
+HR_ROLE_ID = int(
+    os.getenv("HR_STAFF_ROLE_ID", "0")
 )
 
-ROBLOX_API_URL = "https://users.roblox.com/v1/users"
+GUILD_ID = os.getenv("GUILD_ID")
 
-VALID_GRADES = [
-    "1급", "2급", "3급",
-    "4급", "5급", "6급"
-]
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s [%(levelname)s] %(message)s"
+)
 
-VALID_EMPLOYMENT_STATUSES = [
-    "재직", "휴직", "퇴직", "대기"
-]
+logger = logging.getLogger("HRC-HR-BOT")
 
 
 # =====================================================
-# 2. 환경변수
+# 2. 필수 환경변수 확인
 # =====================================================
 
-def get_env(name: str) -> str:
-    value = os.getenv(name)
+if not BOT_TOKEN:
+    raise RuntimeError("DISCORD_TOKEN 환경변수가 없습니다.")
 
-    if not value:
-        raise HTTPException(
-            status_code=503,
-            detail=f"서버 환경변수 {name}이 설정되지 않았습니다."
-        )
+if not API_SECRET:
+    raise RuntimeError("HR_API_SECRET 환경변수가 없습니다.")
 
-    return value
-
-
-def get_supabase_settings():
-    url = get_env("SUPABASE_URL").rstrip("/")
-    secret_key = get_env("SUPABASE_SECRET_KEY")
-
-    return url, secret_key
+if not HR_ROLE_ID:
+    raise RuntimeError("HR_STAFF_ROLE_ID 환경변수가 없습니다.")
 
 
 # =====================================================
-# 3. API 인증
+# 3. 디스코드 봇 설정
 # =====================================================
 
-async def require_api_key(
-    x_api_key: Optional[str] = Header(
-        default=None,
-        alias="x-api-key"
-    )
+intents = discord.Intents.default()
+
+bot = commands.Bot(
+    command_prefix="!",
+    intents=intents
+)
+
+
+# =====================================================
+# 4. API 통신
+# =====================================================
+
+async def api_request(
+    method: str,
+    endpoint: str,
+    json_data: dict = None
 ):
-    api_secret = get_env("HR_API_SECRET")
+    url = f"{API_BASE_URL}{endpoint}"
 
-    if not x_api_key or not secrets.compare_digest(
-        x_api_key,
-        api_secret
-    ):
-        raise HTTPException(
-            status_code=401,
-            detail="API 인증에 실패했습니다."
+    headers = {
+        "x-api-key": API_SECRET,
+        "Accept": "application/json"
+    }
+
+    timeout = aiohttp.ClientTimeout(total=30)
+
+    try:
+        async with aiohttp.ClientSession(
+            timeout=timeout
+        ) as session:
+
+            async with session.request(
+                method,
+                url,
+                headers=headers,
+                json=json_data
+            ) as response:
+
+                try:
+                    data = await response.json(
+                        content_type=None
+                    )
+                except Exception:
+                    data = {
+                        "detail": await response.text()
+                    }
+
+                return response.status, data
+
+    except aiohttp.ClientError as error:
+        logger.error("API 연결 오류: %s", error)
+
+        return 503, {
+            "detail": "하나철도공사 API 서버에 연결할 수 없습니다."
+        }
+
+    except TimeoutError:
+        return 504, {
+            "detail": "API 요청 시간이 초과되었습니다."
+        }
+
+
+# =====================================================
+# 5. 인사담당자 권한 확인
+# =====================================================
+
+def has_hr_permission(
+    interaction: discord.Interaction
+) -> bool:
+
+    if not interaction.guild:
+        return False
+
+    member = interaction.user
+
+    if not isinstance(member, discord.Member):
+        return False
+
+    return any(
+        role.id == HR_ROLE_ID
+        for role in member.roles
+    )
+
+
+async def check_hr_permission(
+    interaction: discord.Interaction
+) -> bool:
+
+    if not has_hr_permission(interaction):
+        await interaction.response.send_message(
+            "⛔ 이 명령어는 하나철도공사 인사담당자만 사용할 수 있습니다.",
+            ephemeral=True
         )
+
+        return False
 
     return True
 
 
 # =====================================================
-# 4. Supabase 공통 기능
+# 6. 공통 응답 및 오류 처리
 # =====================================================
 
-def supabase_headers():
-    _, secret_key = get_supabase_settings()
+def get_error_message(data: dict) -> str:
 
-    return {
-        "apikey": secret_key,
-        "Accept": "application/json",
-        "Content-Type": "application/json",
-        "Accept-Profile": "public",
-        "Content-Profile": "public"
-    }
+    detail = data.get("detail", "알 수 없는 오류")
+
+    if isinstance(detail, dict):
+        detail = detail.get(
+            "message",
+            str(detail)
+        )
+
+    return str(detail)[:1000]
 
 
-def handle_supabase_error(response: httpx.Response):
+def employee_embed(employee: dict):
+    embed = discord.Embed(
+        title="하나철도공사 직원 정보",
+        color=discord.Color.blue()
+    )
+
+    embed.add_field(
+        name="직원번호",
+        value=employee.get("employee_number", "-"),
+        inline=True
+    )
+
+    embed.add_field(
+        name="이름",
+        value=employee.get("employee_name", "-"),
+        inline=True
+    )
+
+    embed.add_field(
+        name="Roblox ID",
+        value=str(employee.get("roblox_user_id", "-")),
+        inline=True
+    )
+
+    embed.add_field(
+        name="소속 부서",
+        value=employee.get("department") or "-",
+        inline=True
+    )
+
+    embed.add_field(
+        name="직급",
+        value=employee.get("grade", "-"),
+        inline=True
+    )
+
+    embed.add_field(
+        name="직책",
+        value=employee.get("position", "-"),
+        inline=True
+    )
+
+    embed.add_field(
+        name="재직 상태",
+        value=employee.get("employment_status", "-"),
+        inline=True
+    )
+
+    embed.add_field(
+        name="Discord ID",
+        value=employee.get("discord_user_id") or "-",
+        inline=True
+    )
+
+    embed.set_footer(
+        text="HANA RAILROAD CORPORATION"
+    )
+
+    return embed
+
+
+# =====================================================
+# 7. 봇 시작 및 명령어 동기화
+# =====================================================
+
+@bot.event
+async def on_ready():
+
+    logger.info(
+        "로그인 완료: %s (%s)",
+        bot.user,
+        bot.user.id
+    )
+
     try:
-        error_data = response.json()
+        if GUILD_ID:
+            guild = discord.Object(
+                id=int(GUILD_ID)
+            )
+
+            bot.tree.copy_global_to(
+                guild=guild
+            )
+
+            synced = await bot.tree.sync(
+                guild=guild
+            )
+
+            logger.info(
+                "서버 명령어 %s개 동기화 완료",
+                len(synced)
+            )
+
+        else:
+            synced = await bot.tree.sync()
+
+            logger.info(
+                "전역 명령어 %s개 동기화 완료",
+                len(synced)
+            )
+
     except Exception:
-        error_data = response.text
+        logger.exception("명령어 동기화 실패")
 
-    raise HTTPException(
-        status_code=response.status_code,
-        detail={
-            "message": "Supabase 요청 실패",
-            "supabase_error": error_data
-        }
+
+# =====================================================
+# 8. /직원등록
+# =====================================================
+
+@bot.tree.command(
+    name="직원등록",
+    description="하나철도공사 신규 직원을 등록합니다."
+)
+@app_commands.guild_only()
+@app_commands.choices(
+    grade=[
+        app_commands.Choice(name="1급", value="1급"),
+        app_commands.Choice(name="2급", value="2급"),
+        app_commands.Choice(name="3급", value="3급"),
+        app_commands.Choice(name="4급", value="4급"),
+        app_commands.Choice(name="5급", value="5급"),
+        app_commands.Choice(name="6급", value="6급")
+    ],
+    employment_status=[
+        app_commands.Choice(name="재직", value="재직"),
+        app_commands.Choice(name="휴직", value="휴직"),
+        app_commands.Choice(name="퇴직", value="퇴직"),
+        app_commands.Choice(name="대기", value="대기")
+    ]
+)
+async def employee_register(
+    interaction: discord.Interaction,
+    employee_number: str,
+    roblox_user_id: str,
+    department: str,
+    position: str,
+    grade: app_commands.Choice[str],
+    employment_status: app_commands.Choice[str],
+    discord_user_id: str = None
+):
+
+    if not await check_hr_permission(interaction):
+        return
+
+    await interaction.response.defer(
+        ephemeral=True
     )
 
-
-async def supabase_get(
-    table: str,
-    params: dict = None
-):
-    url, _ = get_supabase_settings()
-
-    async with httpx.AsyncClient(timeout=20.0) as client:
-        response = await client.get(
-            f"{url}/rest/v1/{table}",
-            headers=supabase_headers(),
-            params=params or {}
-        )
-
-    if not response.is_success:
-        handle_supabase_error(response)
-
-    return response.json()
-
-
-async def supabase_insert(
-    table: str,
-    data: dict
-):
-    url, _ = get_supabase_settings()
-
-    headers = supabase_headers()
-    headers["Prefer"] = "return=representation"
-
-    async with httpx.AsyncClient(timeout=20.0) as client:
-        response = await client.post(
-            f"{url}/rest/v1/{table}",
-            headers=headers,
-            json=data
-        )
-
-    if not response.is_success:
-        handle_supabase_error(response)
-
-    return response.json()
-
-
-async def supabase_patch(
-    table: str,
-    filters: dict,
-    data: dict
-):
-    url, _ = get_supabase_settings()
-
-    headers = supabase_headers()
-    headers["Prefer"] = "return=representation"
-
-    async with httpx.AsyncClient(timeout=20.0) as client:
-        response = await client.patch(
-            f"{url}/rest/v1/{table}",
-            headers=headers,
-            params=filters,
-            json=data
-        )
-
-    if not response.is_success:
-        handle_supabase_error(response)
-
-    return response.json()
-
-
-# =====================================================
-# 5. Roblox 계정 조회
-# =====================================================
-
-async def get_roblox_user(roblox_user_id: int):
     try:
-        async with httpx.AsyncClient(timeout=15.0) as client:
-            response = await client.get(
-                f"{ROBLOX_API_URL}/{roblox_user_id}"
-            )
+        roblox_id = int(roblox_user_id)
 
-        if response.status_code == 404:
-            raise HTTPException(
-                status_code=404,
-                detail="존재하지 않는 Roblox 계정입니다."
-            )
+        if roblox_id <= 0:
+            raise ValueError
 
-        if response.status_code == 429:
-            raise HTTPException(
-                status_code=503,
-                detail="Roblox API 요청이 많습니다. 잠시 후 다시 시도하세요."
-            )
-
-        if response.status_code >= 500:
-            raise HTTPException(
-                status_code=503,
-                detail="Roblox 서버에 일시적인 문제가 발생했습니다."
-            )
-
-        if not response.is_success:
-            raise HTTPException(
-                status_code=502,
-                detail="Roblox 계정 조회에 실패했습니다."
-            )
-
-        user_data = response.json()
-
-        returned_id = user_data.get("id")
-        username = user_data.get("name")
-
-        if returned_id != roblox_user_id or not username:
-            raise HTTPException(
-                status_code=400,
-                detail="Roblox 계정 정보가 올바르지 않습니다."
-            )
-
-        return {
-            "roblox_user_id": returned_id,
-            "username": username
-        }
-
-    except httpx.RequestError:
-        raise HTTPException(
-            status_code=503,
-            detail="Roblox API에 연결할 수 없습니다."
+    except ValueError:
+        await interaction.followup.send(
+            "올바른 Roblox 사용자 ID를 입력하세요.",
+            ephemeral=True
         )
+        return
+
+    payload = {
+        "employee_number": employee_number,
+        "roblox_user_id": roblox_id,
+        "department": department,
+        "position": position,
+        "grade": grade.value,
+        "employment_status": employment_status.value,
+        "discord_user_id": discord_user_id
+    }
+
+    status, data = await api_request(
+        "POST",
+        "/api/v1/employees",
+        payload
+    )
+
+    if status not in (200, 201):
+        await interaction.followup.send(
+            f"❌ 직원 등록 실패\n{get_error_message(data)}",
+            ephemeral=True
+        )
+        return
+
+    employee = data.get("employee")
+
+    if not employee:
+        await interaction.followup.send(
+            "직원 등록 응답을 확인할 수 없습니다.",
+            ephemeral=True
+        )
+        return
+
+    embed = employee_embed(employee)
+
+    embed.title = "✅ 직원 등록 완료"
+    embed.description = (
+        "하나철도공사 직원 등록이 완료되었습니다."
+    )
+    embed.color = discord.Color.green()
+
+    await interaction.followup.send(
+        embed=embed,
+        ephemeral=True
+    )
 
 
 # =====================================================
-# 6. 데이터 모델
+# 9. /직원조회
 # =====================================================
 
-class EmployeeCreateRequest(BaseModel):
-    employee_number: str = Field(
-        min_length=1,
-        max_length=30
-    )
-
-    roblox_user_id: int = Field(gt=0)
-
-    department: Optional[str] = None
-
-    position: str = Field(
-        min_length=1,
-        max_length=50
-    )
-
-    grade: str
-
-    discord_user_id: Optional[str] = None
-
-    employment_status: str = "재직"
-
-
-class EmployeeUpdateRequest(BaseModel):
-    grade: Optional[str] = Field(
-        default=None,
-        max_length=10
-    )
-
-    position: Optional[str] = Field(
-        default=None,
-        max_length=50
-    )
-
-
-# =====================================================
-# 7. 직원 등록
-# =====================================================
-
-@app.post("/api/v1/employees")
-async def create_employee(
-    request: EmployeeCreateRequest,
-    authenticated: bool = Depends(require_api_key)
+@bot.tree.command(
+    name="직원조회",
+    description="하나철도공사 직원 정보를 조회합니다."
+)
+@app_commands.guild_only()
+async def employee_search(
+    interaction: discord.Interaction,
+    employee_number: str = None
 ):
-    if request.grade not in VALID_GRADES:
-        raise HTTPException(
-            status_code=400,
-            detail="올바르지 않은 직급입니다."
+
+    if not await check_hr_permission(interaction):
+        return
+
+    await interaction.response.defer(
+        ephemeral=True
+    )
+
+    if employee_number:
+        endpoint = (
+            "/api/v1/employees/"
+            + quote(employee_number, safe="")
         )
 
-    if request.employment_status not in VALID_EMPLOYMENT_STATUSES:
-        raise HTTPException(
-            status_code=400,
-            detail="올바르지 않은 재직 상태입니다."
+        status, data = await api_request(
+            "GET",
+            endpoint
         )
 
-    roblox_user = await get_roblox_user(
-        request.roblox_user_id
-    )
+        if status != 200:
+            await interaction.followup.send(
+                f"❌ 직원 조회 실패\n{get_error_message(data)}",
+                ephemeral=True
+            )
+            return
 
-    employee_data = {
-        "employee_number": request.employee_number,
-        "roblox_user_id": roblox_user["roblox_user_id"],
-        "employee_name": roblox_user["username"],
-        "department": request.department,
-        "position": request.position.strip(),
-        "grade": request.grade,
-        "discord_user_id": request.discord_user_id,
-        "employment_status": request.employment_status
-    }
+        employee = data.get("employee")
 
-    result = await supabase_insert(
-        "employees",
-        employee_data
-    )
+        if not employee:
+            await interaction.followup.send(
+                "직원 정보를 찾을 수 없습니다.",
+                ephemeral=True
+            )
+            return
 
-    return {
-        "success": True,
-        "message": "하나철도공사 직원 등록이 완료되었습니다.",
-        "roblox_verified": True,
-        "employee": result[0] if result else None
-    }
+        await interaction.followup.send(
+            embed=employee_embed(employee),
+            ephemeral=True
+        )
+
+    else:
+        status, data = await api_request(
+            "GET",
+            "/api/v1/employees"
+        )
+
+        if status != 200:
+            await interaction.followup.send(
+                f"❌ 직원 목록 조회 실패\n{get_error_message(data)}",
+                ephemeral=True
+            )
+            return
+
+        employees = data.get("employees", [])
+
+        if not employees:
+            await interaction.followup.send(
+                "등록된 직원이 없습니다.",
+                ephemeral=True
+            )
+            return
+
+        embed = discord.Embed(
+            title="하나철도공사 직원 명부",
+            description=(
+                f"총 **{len(employees)}명**의 직원이 등록되어 있습니다."
+            ),
+            color=discord.Color.blue()
+        )
+
+        for employee in employees[:20]:
+
+            name = employee.get(
+                "employee_name",
+                "이름 없음"
+            )
+
+            number = employee.get(
+                "employee_number",
+                "-"
+            )
+
+            grade = employee.get(
+                "grade",
+                "-"
+            )
+
+            position = employee.get(
+                "position",
+                "-"
+            )
+
+            department = employee.get(
+                "department",
+                "-"
+            )
+
+            embed.add_field(
+                name=f"{name} ({number})",
+                value=(
+                    f"직급: {grade}\n"
+                    f"직책: {position}\n"
+                    f"부서: {department}"
+                ),
+                inline=False
+            )
+
+        if len(employees) > 20:
+            embed.set_footer(
+                text="처음 20명만 표시했습니다."
+            )
+
+        await interaction.followup.send(
+            embed=embed,
+            ephemeral=True
+        )
 
 
 # =====================================================
-# 8. 직원 전체 조회
+# 10. /직급변경
 # =====================================================
 
-@app.get("/api/v1/employees")
-async def get_employees(
-    authenticated: bool = Depends(require_api_key)
-):
-    employees = await supabase_get(
-        "employees",
-        {
-            "select": "*",
-            "order": "created_at.asc",
-            "limit": "500"
-        }
-    )
-
-    return {
-        "success": True,
-        "count": len(employees),
-        "employees": employees
-    }
-
-
-# =====================================================
-# 9. 특정 직원 조회
-# =====================================================
-
-@app.get("/api/v1/employees/{employee_number}")
-async def get_employee(
+@bot.tree.command(
+    name="직급변경",
+    description="직원의 직급을 변경합니다."
+)
+@app_commands.guild_only()
+@app_commands.choices(
+    grade=[
+        app_commands.Choice(name="1급", value="1급"),
+        app_commands.Choice(name="2급", value="2급"),
+        app_commands.Choice(name="3급", value="3급"),
+        app_commands.Choice(name="4급", value="4급"),
+        app_commands.Choice(name="5급", value="5급"),
+        app_commands.Choice(name="6급", value="6급")
+    ]
+)
+async def employee_grade_change(
+    interaction: discord.Interaction,
     employee_number: str,
-    authenticated: bool = Depends(require_api_key)
+    grade: app_commands.Choice[str]
 ):
-    employees = await supabase_get(
-        "employees",
-        {
-            "select": "*",
-            "employee_number": f"eq.{employee_number}",
-            "limit": "1"
-        }
+
+    if not await check_hr_permission(interaction):
+        return
+
+    await interaction.response.defer(
+        ephemeral=True
     )
 
-    if not employees:
-        raise HTTPException(
-            status_code=404,
-            detail="해당 직원 정보를 찾을 수 없습니다."
-        )
-
-    return {
-        "success": True,
-        "employee": employees[0]
+    payload = {
+        "grade": grade.value
     }
 
+    endpoint = (
+        "/api/v1/employees/"
+        + quote(employee_number, safe="")
+    )
+
+    status, data = await api_request(
+        "PATCH",
+        endpoint,
+        payload
+    )
+
+    if status != 200:
+        await interaction.followup.send(
+            f"❌ 직급 변경 실패\n{get_error_message(data)}",
+            ephemeral=True
+        )
+        return
+
+    employee = data.get("employee", {})
+
+    embed = discord.Embed(
+        title="✅ 직원 직급 변경 완료",
+        description=(
+            f"직원번호: **{employee_number}**\n"
+            f"변경된 직급: **{grade.value}**"
+        ),
+        color=discord.Color.green()
+    )
+
+    embed.add_field(
+        name="직원 이름",
+        value=employee.get("employee_name", "-")
+    )
+
+    embed.add_field(
+        name="현재 직책",
+        value=employee.get("position", "-")
+    )
+
+    await interaction.followup.send(
+        embed=embed,
+        ephemeral=True
+    )
+
 
 # =====================================================
-# 10. 직원 직급 및 직책 수정
+# 11. /직책변경
 # =====================================================
 
-@app.patch("/api/v1/employees/{employee_number}")
-async def update_employee(
+@bot.tree.command(
+    name="직책변경",
+    description="직원의 직책을 변경합니다."
+)
+@app_commands.guild_only()
+async def employee_position_change(
+    interaction: discord.Interaction,
     employee_number: str,
-    request: EmployeeUpdateRequest,
-    authenticated: bool = Depends(require_api_key)
+    position: str
 ):
-    update_data = request.model_dump(
-        exclude_unset=True
+
+    if not await check_hr_permission(interaction):
+        return
+
+    await interaction.response.defer(
+        ephemeral=True
     )
 
-    if not update_data:
-        raise HTTPException(
-            status_code=400,
-            detail="수정할 직급 또는 직책을 입력하세요."
+    if not position.strip():
+        await interaction.followup.send(
+            "직책을 입력해야 합니다.",
+            ephemeral=True
         )
+        return
 
-    if "grade" in update_data:
-        if update_data["grade"] not in VALID_GRADES:
-            raise HTTPException(
-                status_code=400,
-                detail="올바르지 않은 직급입니다. 1급부터 6급까지 입력하세요."
-            )
-
-    if "position" in update_data:
-        position = update_data["position"]
-
-        if position is None or not position.strip():
-            raise HTTPException(
-                status_code=400,
-                detail="직책은 비워둘 수 없습니다."
-            )
-
-        update_data["position"] = position.strip()
-
-    employees = await supabase_patch(
-        "employees",
-        {
-            "employee_number": f"eq.{employee_number}"
-        },
-        update_data
-    )
-
-    if not employees:
-        raise HTTPException(
-            status_code=404,
-            detail="수정할 직원을 찾을 수 없습니다."
+    if len(position) > 50:
+        await interaction.followup.send(
+            "직책은 50자 이내로 입력하세요.",
+            ephemeral=True
         )
+        return
 
-    return {
-        "success": True,
-        "message": "직원의 직급 및 직책이 수정되었습니다.",
-        "updated_fields": list(update_data.keys()),
-        "employee": employees[0]
+    payload = {
+        "position": position.strip()
     }
 
-
-# =====================================================
-# 11. 직원 인증
-# =====================================================
-
-@app.post("/api/v1/employees/verify")
-async def verify_employee(
-    roblox_user_id: int,
-    authenticated: bool = Depends(require_api_key)
-):
-    employees = await supabase_get(
-        "employees",
-        {
-            "select": "*",
-            "roblox_user_id": f"eq.{roblox_user_id}",
-            "limit": "1"
-        }
+    endpoint = (
+        "/api/v1/employees/"
+        + quote(employee_number, safe="")
     )
 
-    if not employees:
-        return {
-            "success": True,
-            "verified": False,
-            "message": "등록된 직원이 아닙니다."
-        }
-
-    employee = employees[0]
-
-    if employee["employment_status"] != "재직":
-        return {
-            "success": True,
-            "verified": False,
-            "message": "현재 재직 중인 직원이 아닙니다.",
-            "employee": employee
-        }
-
-    return {
-        "success": True,
-        "verified": True,
-        "message": "하나철도공사 직원 인증에 성공했습니다.",
-        "employee": employee
-    }
-
-
-# =====================================================
-# 12. 데이터베이스 연결 확인
-# =====================================================
-
-@app.get("/api/v1/database/check")
-async def database_check(
-    authenticated: bool = Depends(require_api_key)
-):
-    employees = await supabase_get(
-        "employees",
-        {
-            "select": "employee_number",
-            "limit": "1"
-        }
+    status, data = await api_request(
+        "PATCH",
+        endpoint,
+        payload
     )
 
-    return {
-        "success": True,
-        "database": "connected",
-        "employees_table": "accessible",
-        "sample_rows": len(employees)
-    }
+    if status != 200:
+        await interaction.followup.send(
+            f"❌ 직책 변경 실패\n{get_error_message(data)}",
+            ephemeral=True
+        )
+        return
 
+    employee = data.get("employee", {})
 
-# =====================================================
-# 13. 환경변수 확인
-# =====================================================
-
-@app.get("/api/v1/config/check")
-async def config_check():
-    return {
-        "success": True,
-        "supabase_url_configured": bool(
-            os.getenv("SUPABASE_URL")
+    embed = discord.Embed(
+        title="✅ 직원 직책 변경 완료",
+        description=(
+            f"직원번호: **{employee_number}**\n"
+            f"변경된 직책: **{position.strip()}**"
         ),
-        "supabase_secret_key_configured": bool(
-            os.getenv("SUPABASE_SECRET_KEY")
-        ),
-        "hr_api_secret_configured": bool(
-            os.getenv("HR_API_SECRET")
+        color=discord.Color.green()
+    )
+
+    embed.add_field(
+        name="직원 이름",
+        value=employee.get("employee_name", "-")
+    )
+
+    embed.add_field(
+        name="현재 직급",
+        value=employee.get("grade", "-")
+    )
+
+    await interaction.followup.send(
+        embed=embed,
+        ephemeral=True
+    )
+
+
+# =====================================================
+# 12. 슬래시 명령어 오류 처리
+# =====================================================
+
+@bot.tree.error
+async def on_app_command_error(
+    interaction: discord.Interaction,
+    error: app_commands.AppCommandError
+):
+
+    logger.error(
+        "명령어 오류: %s",
+        error,
+        exc_info=error
+    )
+
+    message = (
+        "명령어 실행 중 오류가 발생했습니다. "
+        "잠시 후 다시 시도해 주세요."
+    )
+
+    if interaction.response.is_done():
+        await interaction.followup.send(
+            message,
+            ephemeral=True
         )
-    }
+    else:
+        await interaction.response.send_message(
+            message,
+            ephemeral=True
+        )
 
 
 # =====================================================
-# 14. 서버 상태 확인
+# 13. 봇 실행
 # =====================================================
 
-@app.get("/")
-async def root():
-    return {
-        "success": True,
-        "service": "Hana Railroad Corporation API",
-        "version": "1.3.1",
-        "status": "running"
-    }
-
-
-@app.get("/health")
-async def health():
-    return {
-        "status": "healthy"
-    }
+bot.run(BOT_TOKEN)
