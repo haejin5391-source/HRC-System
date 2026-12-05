@@ -270,6 +270,11 @@ class EmployeeUpdateRequest(BaseModel):
         max_length=50
     )
 
+    department: Optional[str] = Field(
+        default=None,
+        max_length=50
+    )
+
 
 # =====================================================
 # 7. 직원 등록
@@ -391,7 +396,7 @@ async def update_employee(
     if not update_data:
         raise HTTPException(
             status_code=400,
-            detail="수정할 직급 또는 직책을 입력하세요."
+            detail="수정할 직급, 직책 또는 부서를 입력하세요."
         )
 
     if "grade" in update_data:
@@ -412,6 +417,22 @@ async def update_employee(
 
         update_data["position"] = position.strip()
 
+    if "department" in update_data:
+        department = update_data["department"]
+        valid_departments = {
+            "경영본부", "경영기획부", "경영지원본부", "인사총무부",
+            "재정회계부", "정보보안부", "여객사업본부", "여객운영부",
+            "여객서비스부", "역무관리부", "물류사업본부", "화물운송부",
+            "물류운영부", "기술안전본부", "철도기술부", "시설관리부",
+            "안전관리부", "감사실", "홍보실"
+        }
+
+        if department not in valid_departments:
+            raise HTTPException(
+                status_code=400,
+                detail="공식 조직도에 등록되지 않은 부서입니다."
+            )
+
     employees = await supabase_patch(
         "employees",
         {
@@ -428,7 +449,7 @@ async def update_employee(
 
     return {
         "success": True,
-        "message": "직원의 직급 및 직책이 수정되었습니다.",
+        "message": "직원의 인사 정보가 수정되었습니다.",
         "updated_fields": list(update_data.keys()),
         "employee": employees[0]
     }
