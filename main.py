@@ -1,5 +1,6 @@
 
 import os
+import secrets
 from typing import Optional
 
 import httpx
@@ -8,23 +9,41 @@ from pydantic import BaseModel, Field
 
 
 # ==========================================
-# 1. 환경변수 설정
-# ==========================================
-
-SUPABASE_URL = os.getenv("SUPABASE_URL", "").rstrip("/")
-SUPABASE_SECRET_KEY = os.getenv("SUPABASE_SECRET_KEY", "")
-API_SECRET = os.getenv("API_SECRET", "")
-
-
-# ==========================================
-# 2. FastAPI 기본 설정
+# 1. 기본 설정
 # ==========================================
 
 app = FastAPI(
     title="Hana Railroad Corporation API",
-    description="하나철도공사 Roblox 및 Discord 연동 API",
+    description="하나철도공사 Roblox 및 Discord 통합 연동 API",
     version="1.0.0",
 )
+
+
+# ==========================================
+# 2. 환경변수 읽기
+# ==========================================
+
+def get_env(name: str) -> str:
+    return os.getenv(name, "").strip()
+
+
+def get_supabase_settings():
+    url = get_env("SUPABASE_URL").rstrip("/")
+    key = get_env("SUPABASE_SECRET_KEY")
+
+    if not url or not key:
+        raise HTTPException(
+            status_code=503,
+            detail="Supabase 환경변수가 설정되지 않았습니다."
+        )
+
+    if not url.startswith("https://"):
+        raise HTTPException(
+            status_code=503,
+            detail="SUPABASE_URL 형식을 확인해 주세요."
+        )
+
+    return url, key
 
 
 # ==========================================
@@ -34,13 +53,17 @@ app = FastAPI(
 def require_api_key(
     x_api_key: Optional[str] = Header(default=None)
 ):
-    if not API_SECRET:
+    expected = get_env("API_SECRET")
+
+    if not expected:
         raise HTTPException(
             status_code=503,
             detail="API_SECRET 환경변수가 설정되지 않았습니다."
         )
 
-    if not x_api_key or x_api_key != API_SECRET:
+    if not x_api_key or not secrets.compare_digest(
+        x_api_key, expected
+    ):
         raise HTTPException(
             status_code=401,
             detail="API 인증에 실패했습니다."
@@ -48,33 +71,22 @@ def require_api_key(
 
 
 # ==========================================
-# 4. Supabase 환경변수 확인
-# ==========================================
-
-def require_supabase():
-    if not SUPABASE_URL or not SUPABASE_SECRET_KEY:
-        raise HTTPException(
-            status_code=503,
-            detail="Supabase 환경변수가 설정되지 않았습니다."
-        )
-
-
-# ==========================================
-# 5. Supabase 데이터 조회
+# 4. Supabase 데이터 조회
 # ==========================================
 
 async def supabase_get(table: str, params: dict):
-    require_supabase()
+
+    supabase_url, supabase_key = get_supabase_settings()
 
     headers = {
-        "apikey": SUPABASE_SECRET_KEY,
+        "apikey": supabase_key,
         "Accept": "application/json",
     }
 
-    url = f"{SUPABASE_URL}/rest/v1/{table}"
+    url = f"{supabase_url}/rest/v1/{table}"
 
     try:
-        async with httpx.AsyncClient(timeout=15.0) as client:
+        async with httpx.AsyncClient(timeout=20.0) as client:
             response = await client.get(
                 url,
                 headers=headers,
@@ -82,13 +94,21 @@ async def supabase_get(table: str, params: dict):
             )
 
         if response.status_code >= 400:
-            # 인증정보와 내부 응답 내용은 외부에 공개하지 않음
             raise HTTPException(
                 status_code=502,
-                detail=f"Supabase 조회 실패 (HTTP {response.status_code})"
+                detail=(
+                    "Supabase 조회 실패 "
+                    f"(HTTP {response.status_code})"
+                )
             )
 
-        return response.json()
+        try:
+            return response.json()
+        except ValueError:
+            raise HTTPException(
+                status_code=502,
+                detail="Supabase 응답을 JSON으로 처리할 수 없습니다."
+            )
 
     except httpx.RequestError:
         raise HTTPException(
@@ -98,7 +118,7 @@ async def supabase_get(table: str, params: dict):
 
 
 # ==========================================
-# 6. 직원 인증 요청 모델
+# 5. 직원 인증 요청 모델
 # ==========================================
 
 class EmployeeVerifyRequest(BaseModel):
@@ -106,7 +126,7 @@ class EmployeeVerifyRequest(BaseModel):
 
 
 # ==========================================
-# 7. 기본 상태 확인
+# 6. 기본 상태 확인
 # ==========================================
 
 @app.get("/")
@@ -127,7 +147,30 @@ async def health():
 
 
 # ==========================================
-# 8. 데이터베이스 연결 확인
+# 7. 환경변수 진단
+# ==========================================
+
+@app.get(
+    "/api/v1/config/check",
+    dependencies=[Depends(require_api_key)]
+)
+async def config_check():
+
+    return {
+        "supabase_url_configured": bool(
+            get_env("SUPABASE_URL")
+        ),
+        "supabase_secret_key_configured": bool(
+            get_env("SUPABASE_SECRET_KEY")
+        ),
+        "api_secret_configured": bool(
+            get_env("API_SECRET")
+        )
+    }
+
+
+# ==========================================
+# 8. Supabase 연결 확인
 # ==========================================
 
 @app.get(
@@ -159,7 +202,9 @@ async def database_check():
     "/api/v1/employees/verify",
     dependencies=[Depends(require_api_key)]
 )
-async def verify_employee(payload: EmployeeVerifyRequest):
+async def verify_employee(
+    payload: EmployeeVerifyRequest
+):
 
     rows = await supabase_get(
         "employees",
@@ -188,9 +233,14 @@ async def verify_employee(payload: EmployeeVerifyRequest):
 
     status = str(
         employee.get("employment_status", "")
-    ).lower()
+    ).strip().lower()
 
-    if status not in ("재직", "active", "employed", "정상"):
+    if status not in (
+        "재직",
+        "active",
+        "employed",
+        "정상"
+    ):
         return {
             "verified": False,
             "message": "현재 재직 상태가 아니거나 계정 확인이 필요합니다."
