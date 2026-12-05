@@ -17,7 +17,7 @@ from pydantic import BaseModel, Field
 app = FastAPI(
     title="Hana Railroad Corporation API",
     description="하나철도공사 통합 운영 API",
-    version="1.3.1"
+    version="1.4.0"
 )
 
 ROBLOX_API_URL = "https://users.roblox.com/v1/users"
@@ -638,17 +638,58 @@ async def finalize_roblox_link(
 ):
     roblox_user = await get_roblox_user(roblox_user_id)
 
-    link_rows = await supabase_insert(
+    # 이미 연결된 계정인지 확인하고, 다른 계정과의 중복 연결은 차단한다.
+    existing_discord = await supabase_get(
         "roblox_account_links",
         {
-            "discord_user_id": discord_user_id,
-            "roblox_user_id": roblox_user_id,
-            "roblox_username": roblox_user["username"],
-            "verified_at": datetime.now(timezone.utc).isoformat()
+            "select": "*",
+            "discord_user_id": f"eq.{discord_user_id}",
+            "limit": "1"
+        }
+    )
+    existing_roblox = await supabase_get(
+        "roblox_account_links",
+        {
+            "select": "*",
+            "roblox_user_id": f"eq.{roblox_user_id}",
+            "limit": "1"
         }
     )
 
+    if existing_discord and int(existing_discord[0]["roblox_user_id"]) != roblox_user_id:
+        raise HTTPException(status_code=409, detail="이 Discord 계정은 이미 다른 Roblox 계정과 연결되어 있습니다.")
+    if existing_roblox and str(existing_roblox[0]["discord_user_id"]) != discord_user_id:
+        raise HTTPException(status_code=409, detail="이 Roblox 계정은 이미 다른 Discord 계정과 연결되어 있습니다.")
+
+    link_data = {
+        "discord_user_id": discord_user_id,
+        "roblox_user_id": roblox_user_id,
+        "roblox_username": roblox_user["username"],
+        "verified_at": datetime.now(timezone.utc).isoformat()
+    }
+
+    if existing_discord:
+        await supabase_patch(
+            "roblox_account_links",
+            {"discord_user_id": f"eq.{discord_user_id}"},
+            {"roblox_username": roblox_user["username"], "verified_at": link_data["verified_at"]}
+        )
+    else:
+        await supabase_insert("roblox_account_links", link_data)
+
     # 직원으로 등록된 계정이면 직원 명부에도 Discord ID를 반영한다.
+    employee_before = await supabase_get(
+        "employees",
+        {
+            "select": "employee_number,discord_user_id",
+            "roblox_user_id": f"eq.{roblox_user_id}",
+            "limit": "1"
+        }
+    )
+    if employee_before:
+        current_discord_id = employee_before[0].get("discord_user_id")
+        if current_discord_id and str(current_discord_id) != discord_user_id:
+            raise HTTPException(status_code=409, detail="직원 명부에 다른 Discord 계정이 이미 등록되어 있습니다.")
     employees = await supabase_patch(
         "employees",
         {"roblox_user_id": f"eq.{roblox_user_id}"},
@@ -865,7 +906,7 @@ async def root():
     return {
         "success": True,
         "service": "Hana Railroad Corporation API",
-        "version": "1.3.1",
+        "version": "1.4.0",
         "status": "running"
     }
 
