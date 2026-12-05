@@ -285,6 +285,16 @@ async def on_ready():
 )
 @app_commands.guild_only()
 @app_commands.choices(
+    position=[
+        app_commands.Choice(name="사장", value="사장"),
+        app_commands.Choice(name="부사장", value="부사장"),
+        app_commands.Choice(name="본부장", value="본부장"),
+        app_commands.Choice(name="실장", value="실장"),
+        app_commands.Choice(name="부장", value="부장"),
+        app_commands.Choice(name="차장", value="차장"),
+        app_commands.Choice(name="팀장", value="팀장"),
+        app_commands.Choice(name="사원", value="사원")
+    ],
     grade=[
         app_commands.Choice(name="1급", value="1급"),
         app_commands.Choice(name="2급", value="2급"),
@@ -305,7 +315,7 @@ async def employee_register(
     employee_number: str,
     roblox_user_id: str,
     department: str,
-    position: str,
+    position: app_commands.Choice[str],
     grade: app_commands.Choice[str],
     employment_status: app_commands.Choice[str],
     discord_user_id: str = None
@@ -335,7 +345,7 @@ async def employee_register(
         "employee_number": employee_number,
         "roblox_user_id": roblox_id,
         "department": department,
-        "position": position,
+        "position": position.value,
         "grade": grade.value,
         "employment_status": employment_status.value,
         "discord_user_id": discord_user_id
@@ -598,10 +608,22 @@ async def employee_grade_change(
     description="직원의 직책을 변경합니다."
 )
 @app_commands.guild_only()
+@app_commands.choices(
+    position=[
+        app_commands.Choice(name="사장", value="사장"),
+        app_commands.Choice(name="부사장", value="부사장"),
+        app_commands.Choice(name="본부장", value="본부장"),
+        app_commands.Choice(name="실장", value="실장"),
+        app_commands.Choice(name="부장", value="부장"),
+        app_commands.Choice(name="차장", value="차장"),
+        app_commands.Choice(name="팀장", value="팀장"),
+        app_commands.Choice(name="사원", value="사원")
+    ]
+)
 async def employee_position_change(
     interaction: discord.Interaction,
     employee_number: str,
-    position: str
+    position: app_commands.Choice[str]
 ):
 
     if not await check_hr_permission(interaction):
@@ -611,22 +633,8 @@ async def employee_position_change(
         ephemeral=True
     )
 
-    if not position.strip():
-        await interaction.followup.send(
-            "직책을 입력해야 합니다.",
-            ephemeral=True
-        )
-        return
-
-    if len(position) > 50:
-        await interaction.followup.send(
-            "직책은 50자 이내로 입력하세요.",
-            ephemeral=True
-        )
-        return
-
     payload = {
-        "position": position.strip()
+        "position": position.value
     }
 
     endpoint = (
@@ -653,7 +661,7 @@ async def employee_position_change(
         title="✅ 직원 직책 변경 완료",
         description=(
             f"직원번호: **{employee_number}**\n"
-            f"변경된 직책: **{position.strip()}**"
+            f"변경된 직책: **{position.value}**"
         ),
         color=discord.Color.green()
     )
