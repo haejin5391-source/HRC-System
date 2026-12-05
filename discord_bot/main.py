@@ -284,6 +284,15 @@ async def on_ready():
     description="하나철도공사 신규 직원을 등록합니다."
 )
 @app_commands.guild_only()
+@app_commands.rename(
+    employee_number="직원번호",
+    roblox_user_id="로블록스 사용자 ID",
+    department="소속 부서",
+    position="직책",
+    grade="직급",
+    employment_status="재직 상태",
+    discord_user_id="디스코드 사용자 ID"
+)
 @app_commands.choices(
     position=[
         app_commands.Choice(name="사장", value="사장"),
@@ -608,6 +617,10 @@ async def employee_grade_change(
     description="직원의 직책을 변경합니다."
 )
 @app_commands.guild_only()
+@app_commands.rename(
+    employee_number="직원번호",
+    position="변경할 직책"
+)
 @app_commands.choices(
     position=[
         app_commands.Choice(name="사장", value="사장"),
