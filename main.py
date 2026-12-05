@@ -8,38 +8,31 @@ from fastapi import FastAPI, Header, HTTPException, Depends
 from pydantic import BaseModel, Field
 
 
-# =========================================================
+# =====================================================
 # 1. 기본 설정
-# =========================================================
+# =====================================================
 
 app = FastAPI(
     title="Hana Railroad Corporation API",
     description="하나철도공사 통합 운영 API",
-    version="1.3.0"
+    version="1.3.1"
 )
 
 ROBLOX_API_URL = "https://users.roblox.com/v1/users"
 
 VALID_GRADES = [
-    "1급",
-    "2급",
-    "3급",
-    "4급",
-    "5급",
-    "6급"
+    "1급", "2급", "3급",
+    "4급", "5급", "6급"
 ]
 
 VALID_EMPLOYMENT_STATUSES = [
-    "재직",
-    "휴직",
-    "퇴직",
-    "대기"
+    "재직", "휴직", "퇴직", "대기"
 ]
 
 
-# =========================================================
+# =====================================================
 # 2. 환경변수
-# =========================================================
+# =====================================================
 
 def get_env(name: str) -> str:
     value = os.getenv(name)
@@ -60,14 +53,17 @@ def get_supabase_settings():
     return url, secret_key
 
 
-# =========================================================
-# 3. API 키 인증
-# =========================================================
+# =====================================================
+# 3. API 인증
+# =====================================================
 
 async def require_api_key(
-    x_api_key: Optional[str] = Header(default=None, alias="x-api-key")
+    x_api_key: Optional[str] = Header(
+        default=None,
+        alias="x-api-key"
+    )
 ):
-    api_secret = get_env("API_SECRET")
+    api_secret = get_env("HR_API_SECRET")
 
     if not x_api_key or not secrets.compare_digest(
         x_api_key,
@@ -81,9 +77,9 @@ async def require_api_key(
     return True
 
 
-# =========================================================
+# =====================================================
 # 4. Supabase 공통 기능
-# =========================================================
+# =====================================================
 
 def supabase_headers():
     _, secret_key = get_supabase_settings()
@@ -177,9 +173,9 @@ async def supabase_patch(
     return response.json()
 
 
-# =========================================================
-# 5. Roblox 계정 조회 및 검증
-# =========================================================
+# =====================================================
+# 5. Roblox 계정 조회
+# =====================================================
 
 async def get_roblox_user(roblox_user_id: int):
     try:
@@ -235,30 +231,47 @@ async def get_roblox_user(roblox_user_id: int):
         )
 
 
-# =========================================================
+# =====================================================
 # 6. 데이터 모델
-# =========================================================
+# =====================================================
 
 class EmployeeCreateRequest(BaseModel):
-    employee_number: str = Field(min_length=1, max_length=30)
+    employee_number: str = Field(
+        min_length=1,
+        max_length=30
+    )
+
     roblox_user_id: int = Field(gt=0)
 
     department: Optional[str] = None
-    position: str = Field(min_length=1, max_length=50)
+
+    position: str = Field(
+        min_length=1,
+        max_length=50
+    )
+
     grade: str
 
     discord_user_id: Optional[str] = None
+
     employment_status: str = "재직"
 
 
 class EmployeeUpdateRequest(BaseModel):
-    grade: Optional[str] = Field(default=None, max_length=10)
-    position: Optional[str] = Field(default=None, max_length=50)
+    grade: Optional[str] = Field(
+        default=None,
+        max_length=10
+    )
+
+    position: Optional[str] = Field(
+        default=None,
+        max_length=50
+    )
 
 
-# =========================================================
-# 7. 직원 등록 API
-# =========================================================
+# =====================================================
+# 7. 직원 등록
+# =====================================================
 
 @app.post("/api/v1/employees")
 async def create_employee(
@@ -268,7 +281,7 @@ async def create_employee(
     if request.grade not in VALID_GRADES:
         raise HTTPException(
             status_code=400,
-            detail="올바르지 않은 직급입니다. 1급부터 6급까지 입력하세요."
+            detail="올바르지 않은 직급입니다."
         )
 
     if request.employment_status not in VALID_EMPLOYMENT_STATUSES:
@@ -305,9 +318,9 @@ async def create_employee(
     }
 
 
-# =========================================================
-# 8. 직원 전체 조회 API
-# =========================================================
+# =====================================================
+# 8. 직원 전체 조회
+# =====================================================
 
 @app.get("/api/v1/employees")
 async def get_employees(
@@ -329,9 +342,9 @@ async def get_employees(
     }
 
 
-# =========================================================
-# 9. 특정 직원 조회 API
-# =========================================================
+# =====================================================
+# 9. 특정 직원 조회
+# =====================================================
 
 @app.get("/api/v1/employees/{employee_number}")
 async def get_employee(
@@ -359,9 +372,9 @@ async def get_employee(
     }
 
 
-# =========================================================
-# 10. 직원 직급 및 직책 수정 API
-# =========================================================
+# =====================================================
+# 10. 직원 직급 및 직책 수정
+# =====================================================
 
 @app.patch("/api/v1/employees/{employee_number}")
 async def update_employee(
@@ -369,7 +382,9 @@ async def update_employee(
     request: EmployeeUpdateRequest,
     authenticated: bool = Depends(require_api_key)
 ):
-    update_data = request.model_dump(exclude_unset=True)
+    update_data = request.model_dump(
+        exclude_unset=True
+    )
 
     if not update_data:
         raise HTTPException(
@@ -417,9 +432,9 @@ async def update_employee(
     }
 
 
-# =========================================================
-# 11. Roblox 직원 인증 API
-# =========================================================
+# =====================================================
+# 11. 직원 인증
+# =====================================================
 
 @app.post("/api/v1/employees/verify")
 async def verify_employee(
@@ -460,43 +475,33 @@ async def verify_employee(
     }
 
 
-# =========================================================
-# 12. 데이터베이스 연결 확인 API
-# =========================================================
+# =====================================================
+# 12. 데이터베이스 연결 확인
+# =====================================================
 
 @app.get("/api/v1/database/check")
 async def database_check(
     authenticated: bool = Depends(require_api_key)
 ):
-    try:
-        employees = await supabase_get(
-            "employees",
-            {
-                "select": "employee_number",
-                "limit": "1"
-            }
-        )
-
-        return {
-            "success": True,
-            "database": "connected",
-            "employees_table": "accessible",
-            "sample_rows": len(employees)
+    employees = await supabase_get(
+        "employees",
+        {
+            "select": "employee_number",
+            "limit": "1"
         }
+    )
 
-    except HTTPException:
-        raise
-
-    except Exception:
-        raise HTTPException(
-            status_code=503,
-            detail="데이터베이스 연결 확인에 실패했습니다."
-        )
+    return {
+        "success": True,
+        "database": "connected",
+        "employees_table": "accessible",
+        "sample_rows": len(employees)
+    }
 
 
-# =========================================================
-# 13. 환경변수 설정 확인 API
-# =========================================================
+# =====================================================
+# 13. 환경변수 확인
+# =====================================================
 
 @app.get("/api/v1/config/check")
 async def config_check():
@@ -508,22 +513,22 @@ async def config_check():
         "supabase_secret_key_configured": bool(
             os.getenv("SUPABASE_SECRET_KEY")
         ),
-        "api_secret_configured": bool(
-            os.getenv("API_SECRET")
+        "hr_api_secret_configured": bool(
+            os.getenv("HR_API_SECRET")
         )
     }
 
 
-# =========================================================
-# 14. 기본 상태 확인 API
-# =========================================================
+# =====================================================
+# 14. 서버 상태 확인
+# =====================================================
 
 @app.get("/")
 async def root():
     return {
         "success": True,
         "service": "Hana Railroad Corporation API",
-        "version": "1.3.0",
+        "version": "1.3.1",
         "status": "running"
     }
 
