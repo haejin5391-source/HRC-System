@@ -265,33 +265,74 @@ async def on_ready():
         if not GUILD_ID:
             logger.error(
                 "GUILD_ID가 설정되지 않았습니다. "
-                "전역 명령어 동기화를 중단합니다."
+                "서버 전용 명령어 동기화를 중단합니다."
             )
             return
 
-        # 현재 등록된 명령어를 보관한 뒤,
-        # Discord에 남아 있는 전역 명령어를 모두 제거합니다.
-        global_commands = bot.tree.get_commands()
+        application_id = bot.application_id
+        if not application_id:
+            raise RuntimeError("Discord Application ID를 확인할 수 없습니다.")
 
-        bot.tree.clear_commands(guild=None)
-        await bot.tree.sync()
+        # Discord REST API에서 실제 전역 명령어 등록 상태를 조회합니다.
+        commands_url = (
+            f"https://discord.com/api/v10/applications/"
+            f"{application_id}/commands"
+        )
+        headers = {
+            "Authorization": f"Bot {BOT_TOKEN}",
+            "Content-Type": "application/json"
+        }
+        timeout = aiohttp.ClientTimeout(total=30)
 
-        # 로컬 명령어 정의를 복구한 다음 지정 서버에만 등록합니다.
-        for command in global_commands:
-            bot.tree.add_command(command)
+        async with aiohttp.ClientSession(timeout=timeout) as session:
+            async with session.get(
+                commands_url,
+                headers=headers
+            ) as response:
+                if response.status != 200:
+                    body = await response.text()
+                    raise RuntimeError(
+                        f"전역 명령어 조회 실패: HTTP {response.status} {body[:500]}"
+                    )
+                existing_global = await response.json()
 
+            # 빈 배열로 전역 슬래시 명령어 전체를 일괄 삭제합니다.
+            async with session.put(
+                commands_url,
+                headers=headers,
+                json=[]
+            ) as response:
+                if response.status not in (200, 201):
+                    body = await response.text()
+                    raise RuntimeError(
+                        f"전역 명령어 삭제 실패: HTTP {response.status} {body[:500]}"
+                    )
+                remaining_global = await response.json()
+
+        logger.info(
+            "전역 명령어 상태: 삭제 전 %s개 / 삭제 후 %s개",
+            len(existing_global),
+            len(remaining_global)
+        )
+
+        # 로컬 명령어 정의는 유지하고 지정된 서버에만 등록합니다.
         guild = discord.Object(id=int(GUILD_ID))
-
         bot.tree.copy_global_to(guild=guild)
         synced = await bot.tree.sync(guild=guild)
 
         logger.info(
-            "전역 명령어 제거 완료 / 서버 전용 명령어 %s개 동기화 완료",
-            len(synced)
+            "서버 전용 명령어 동기화 완료: %s개 / 전역 명령어: %s개",
+            len(synced),
+            len(remaining_global)
         )
 
+        if remaining_global:
+            logger.error(
+                "전역 명령어가 남아 있습니다. Discord 응답을 확인해야 합니다."
+            )
+
     except Exception:
-        logger.exception("서버 전용 명령어 동기화 실패")
+        logger.exception("전역 명령어 정리 또는 서버 전용 동기화 실패")
 
 
 # =====================================================
