@@ -11,7 +11,7 @@ from pydantic import BaseModel, Field
 app = FastAPI(
     title="Hana Railroad Corporation API",
     description="하나철도공사 Roblox 및 Discord 통합 연동 API",
-    version="1.1.0"
+    version="1.2.0"
 )
 
 
@@ -67,7 +67,7 @@ def require_api_key(
 
 
 # ==========================================
-# Supabase 공통 요청
+# Supabase 공통 헤더
 # ==========================================
 
 def supabase_headers():
@@ -80,6 +80,10 @@ def supabase_headers():
         "Content-Profile": "public"
     }
 
+
+# ==========================================
+# Supabase 데이터 조회
+# ==========================================
 
 async def supabase_get(table: str, params: dict):
     supabase_url, _ = get_supabase_settings()
@@ -117,6 +121,10 @@ async def supabase_get(table: str, params: dict):
         )
 
 
+# ==========================================
+# Supabase 직원 등록
+# ==========================================
+
 async def supabase_insert(table: str, data: dict):
     supabase_url, _ = get_supabase_settings()
 
@@ -133,13 +141,13 @@ async def supabase_insert(table: str, data: dict):
                 json=data
             )
 
-        if response.status_code >= 400:
-            if response.status_code == 409:
-                raise HTTPException(
-                    status_code=409,
-                    detail="이미 등록된 직원번호 또는 계정입니다."
-                )
+        if response.status_code == 409:
+            raise HTTPException(
+                status_code=409,
+                detail="이미 등록된 직원번호 또는 계정입니다."
+            )
 
+        if response.status_code >= 400:
             raise HTTPException(
                 status_code=502,
                 detail={
@@ -162,6 +170,82 @@ async def supabase_insert(table: str, data: dict):
 
 
 # ==========================================
+# Roblox 공식 사용자 정보 조회
+# ==========================================
+
+async def get_roblox_user(roblox_user_id: int):
+
+    url = (
+        "https://users.roblox.com/v1/users/"
+        f"{roblox_user_id}"
+    )
+
+    try:
+        async with httpx.AsyncClient(timeout=15.0) as client:
+            response = await client.get(
+                url,
+                headers={
+                    "User-Agent": "HanaRailroadCorporation-API/1.2"
+                }
+            )
+
+        if response.status_code == 404:
+            raise HTTPException(
+                status_code=404,
+                detail="해당 Roblox 사용자 ID의 계정을 찾을 수 없습니다."
+            )
+
+        if response.status_code == 429:
+            raise HTTPException(
+                status_code=503,
+                detail="Roblox API 요청이 많습니다. 잠시 후 다시 시도해 주세요."
+            )
+
+        if response.status_code >= 500:
+            raise HTTPException(
+                status_code=502,
+                detail="Roblox 서버에서 오류가 발생했습니다."
+            )
+
+        if response.status_code != 200:
+            raise HTTPException(
+                status_code=502,
+                detail={
+                    "message": "Roblox 사용자 조회 실패",
+                    "http_status": response.status_code
+                }
+            )
+
+        user = response.json()
+
+        returned_id = user.get("id")
+        username = user.get("name")
+
+        if returned_id != roblox_user_id:
+            raise HTTPException(
+                status_code=400,
+                detail="Roblox 사용자 ID가 일치하지 않습니다."
+            )
+
+        if not isinstance(username, str) or not username.strip():
+            raise HTTPException(
+                status_code=502,
+                detail="Roblox 사용자 이름을 확인할 수 없습니다."
+            )
+
+        return {
+            "roblox_user_id": returned_id,
+            "username": username
+        }
+
+    except httpx.RequestError:
+        raise HTTPException(
+            status_code=502,
+            detail="Roblox API 서버에 연결할 수 없습니다."
+        )
+
+
+# ==========================================
 # 요청 데이터 모델
 # ==========================================
 
@@ -170,15 +254,13 @@ class EmployeeVerifyRequest(BaseModel):
 
 
 class EmployeeCreateRequest(BaseModel):
+
     employee_number: str = Field(
         min_length=3,
         max_length=30
     )
 
-    employee_name: str = Field(
-        min_length=1,
-        max_length=50
-    )
+    roblox_user_id: int = Field(gt=0)
 
     department: Optional[str] = Field(
         default=None,
@@ -193,11 +275,6 @@ class EmployeeCreateRequest(BaseModel):
     grade: Optional[str] = Field(
         default=None,
         max_length=30
-    )
-
-    roblox_user_id: Optional[int] = Field(
-        default=None,
-        gt=0
     )
 
     discord_user_id: Optional[str] = Field(
@@ -220,7 +297,7 @@ async def root():
     return {
         "service": "Hana Railroad Corporation API",
         "status": "running",
-        "version": "1.1.0"
+        "version": "1.2.0"
     }
 
 
@@ -241,6 +318,7 @@ async def health():
     dependencies=[Depends(require_api_key)]
 )
 async def config_check():
+
     return {
         "supabase_url_configured": bool(
             get_env("SUPABASE_URL")
@@ -290,12 +368,11 @@ async def database_check():
 async def create_employee(payload: EmployeeCreateRequest):
 
     employee_number = payload.employee_number.strip()
-    employee_name = payload.employee_name.strip()
 
-    if not employee_number or not employee_name:
+    if not employee_number:
         raise HTTPException(
             status_code=400,
-            detail="직원번호와 직원 이름은 필수입니다."
+            detail="직원번호를 입력해 주세요."
         )
 
     if payload.employment_status not in (
@@ -309,28 +386,31 @@ async def create_employee(payload: EmployeeCreateRequest):
             detail="올바르지 않은 재직 상태입니다."
         )
 
+    # 1. Roblox 공식 API에서 사용자 조회
+    roblox_user = await get_roblox_user(
+        payload.roblox_user_id
+    )
+
+    # 2. Roblox에서 반환된 이름과 ID 사용
     data = {
         "employee_number": employee_number,
-        "employee_name": employee_name,
-        "department": payload.department,
-        "position": payload.position,
-        "grade": payload.grade,
-        "roblox_user_id": payload.roblox_user_id,
-        "discord_user_id": payload.discord_user_id,
+        "employee_name": roblox_user["username"],
+        "roblox_user_id": roblox_user["roblox_user_id"],
+        "discord_user_id": (
+            payload.discord_user_id.strip()
+            if payload.discord_user_id
+            else None
+        ),
+        "department": payload.department.strip()
+        if payload.department else None,
+        "position": payload.position.strip()
+        if payload.position else None,
+        "grade": payload.grade.strip()
+        if payload.grade else None,
         "employment_status": payload.employment_status
     }
 
-    # 공백 문자열은 NULL로 정리
-    for key, value in data.items():
-        if isinstance(value, str):
-            data[key] = value.strip() or None
-
-    if not data["employee_number"] or not data["employee_name"]:
-        raise HTTPException(
-            status_code=400,
-            detail="직원번호와 직원 이름을 확인해 주세요."
-        )
-
+    # 3. Supabase에 직원 등록
     rows = await supabase_insert(
         "employees",
         data
@@ -345,6 +425,7 @@ async def create_employee(payload: EmployeeCreateRequest):
     return {
         "success": True,
         "message": "하나철도공사 직원 등록이 완료되었습니다.",
+        "roblox_verified": True,
         "employee": rows[0]
     }
 
