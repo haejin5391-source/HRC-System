@@ -9,18 +9,18 @@ from pydantic import BaseModel, Field
 
 
 # ==========================================
-# 1. 기본 설정
+# 1. 하나철도공사 API 기본 설정
 # ==========================================
 
 app = FastAPI(
     title="Hana Railroad Corporation API",
     description="하나철도공사 Roblox 및 Discord 통합 연동 API",
-    version="1.0.0",
+    version="1.0.0"
 )
 
 
 # ==========================================
-# 2. 환경변수 읽기
+# 2. 환경변수 관리
 # ==========================================
 
 def get_env(name: str) -> str:
@@ -28,6 +28,7 @@ def get_env(name: str) -> str:
 
 
 def get_supabase_settings():
+
     url = get_env("SUPABASE_URL").rstrip("/")
     key = get_env("SUPABASE_SECRET_KEY")
 
@@ -53,6 +54,7 @@ def get_supabase_settings():
 def require_api_key(
     x_api_key: Optional[str] = Header(default=None)
 ):
+
     expected = get_env("API_SECRET")
 
     if not expected:
@@ -62,7 +64,8 @@ def require_api_key(
         )
 
     if not x_api_key or not secrets.compare_digest(
-        x_api_key, expected
+        x_api_key,
+        expected
     ):
         raise HTTPException(
             status_code=401,
@@ -71,7 +74,7 @@ def require_api_key(
 
 
 # ==========================================
-# 4. Supabase 데이터 조회
+# 4. Supabase 데이터베이스 연결
 # ==========================================
 
 async def supabase_get(table: str, params: dict):
@@ -81,39 +84,51 @@ async def supabase_get(table: str, params: dict):
     headers = {
         "apikey": supabase_key,
         "Accept": "application/json",
+        "Accept-Profile": "public"
     }
 
     url = f"{supabase_url}/rest/v1/{table}"
 
     try:
+
         async with httpx.AsyncClient(timeout=20.0) as client:
+
             response = await client.get(
                 url,
                 headers=headers,
-                params=params,
+                params=params
             )
 
+        # Supabase 오류 상세 확인
         if response.status_code >= 400:
+
             raise HTTPException(
                 status_code=502,
-                detail=(
-                    "Supabase 조회 실패 "
-                    f"(HTTP {response.status_code})"
-                )
+                detail={
+                    "message": "Supabase 조회 실패",
+                    "http_status": response.status_code,
+                    "supabase_error": response.text[:1000]
+                }
             )
 
         try:
             return response.json()
+
         except ValueError:
+
             raise HTTPException(
                 status_code=502,
                 detail="Supabase 응답을 JSON으로 처리할 수 없습니다."
             )
 
-    except httpx.RequestError:
+    except httpx.RequestError as error:
+
         raise HTTPException(
             status_code=502,
-            detail="Supabase 서버에 연결할 수 없습니다."
+            detail={
+                "message": "Supabase 서버 연결 실패",
+                "error_type": type(error).__name__
+            }
         )
 
 
@@ -122,15 +137,17 @@ async def supabase_get(table: str, params: dict):
 # ==========================================
 
 class EmployeeVerifyRequest(BaseModel):
+
     roblox_user_id: int = Field(gt=0)
 
 
 # ==========================================
-# 6. 기본 상태 확인
+# 6. 기본 서버 상태
 # ==========================================
 
 @app.get("/")
 async def root():
+
     return {
         "service": "Hana Railroad Corporation API",
         "status": "running",
@@ -140,9 +157,10 @@ async def root():
 
 @app.get("/health")
 async def health():
+
     return {
-        "status": "ok",
-        "service": "hrc-api"
+        "service": "hrc-api",
+        "status": "ok"
     }
 
 
@@ -170,7 +188,7 @@ async def config_check():
 
 
 # ==========================================
-# 8. Supabase 연결 확인
+# 8. 데이터베이스 연결 확인
 # ==========================================
 
 @app.get(
@@ -224,6 +242,7 @@ async def verify_employee(
     )
 
     if not rows:
+
         return {
             "verified": False,
             "message": "등록된 직원 계정을 찾을 수 없습니다."
@@ -241,6 +260,7 @@ async def verify_employee(
         "employed",
         "정상"
     ):
+
         return {
             "verified": False,
             "message": "현재 재직 상태가 아니거나 계정 확인이 필요합니다."
