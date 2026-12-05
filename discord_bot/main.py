@@ -466,6 +466,9 @@ async def employee_register(interaction: discord.Interaction):
     description="하나철도공사 직원 정보를 조회합니다."
 )
 @app_commands.guild_only()
+@app_commands.describe(
+    employee_number="조회할 직원의 고유번호를 입력하세요. 비워두면 전체 직원 명부를 조회합니다."
+)
 async def employee_search(
     interaction: discord.Interaction,
     employee_number: str = None
@@ -597,6 +600,10 @@ async def employee_search(
     description="직원의 직급을 변경합니다."
 )
 @app_commands.guild_only()
+@app_commands.describe(
+    employee_number="직급을 변경할 직원의 고유번호를 입력하세요.",
+    grade="변경할 직급을 선택하세요."
+)
 @app_commands.choices(
     grade=[
         app_commands.Choice(name="1급", value="1급"),
@@ -678,6 +685,10 @@ async def employee_grade_change(
     description="직원의 직책을 변경합니다."
 )
 @app_commands.guild_only()
+@app_commands.describe(
+    employee_number="직책을 변경할 직원의 고유번호를 입력하세요.",
+    position="변경할 직책을 선택하세요."
+)
 @app_commands.choices(
     position=[
         app_commands.Choice(name="사장", value="사장"),
@@ -894,6 +905,9 @@ async def roblox_link_start(interaction: discord.Interaction):
     description="Roblox 게임에서 발급받은 인증 코드로 계정을 연결합니다."
 )
 @app_commands.guild_only()
+@app_commands.describe(
+    code="Roblox 게임에서 발급받은 8자리 인증 코드를 입력하세요."
+)
 async def roblox_link_confirm(interaction: discord.Interaction, code: str):
     await interaction.response.defer(ephemeral=True)
     status, data = await api_request(
@@ -959,6 +973,10 @@ async def roblox_link_status(interaction: discord.Interaction):
     description="직원에게 Roblox 그룹 역할을 지급합니다. (인사담당자 전용)"
 )
 @app_commands.guild_only()
+@app_commands.describe(
+    employee_number="Roblox 그룹 역할을 지급할 직원의 고유번호를 입력하세요.",
+    role_id="지급할 Roblox 그룹 역할의 ID를 입력하세요."
+)
 async def roblox_group_role_assign(
     interaction: discord.Interaction,
     employee_number: str,
