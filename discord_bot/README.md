@@ -102,8 +102,6 @@ Roblox Creator Dashboard에서 경험의 Secret 이름을 `HRC_ROBLOX_GAME_SECRE
 
 ## 8. 정상 실행 확인
 
-## 8. 정상 실행 확인
-
 Termalix 콘솔에 다음과 비슷한 로그가 표시되어야 합니다.
 
 ```text
