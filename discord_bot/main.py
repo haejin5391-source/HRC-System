@@ -704,7 +704,7 @@ class RobloxLinkView(discord.ui.View):
 
         if status not in (200, 201):
             await interaction.followup.send(
-                f"연동 코드 발급 실패\\n{get_error_message(data)}",
+                f"연동 코드 발급 실패\n{get_error_message(data)}",
                 ephemeral=True
             )
             return
@@ -720,8 +720,8 @@ class RobloxLinkView(discord.ui.View):
         embed = discord.Embed(
             title="Roblox 계정 연동 코드",
             description=(
-                "하나철도공사 Roblox 게임에 접속한 뒤 채팅에 아래 명령어를 입력하세요.\\n\\n"
-                f"`!연동 {code}`\\n\\n"
+                "하나철도공사 Roblox 게임에 접속한 뒤 채팅에 아래 명령어를 입력하세요.\n\n"
+                f"`!연동 {code}`\n\n"
                 "인증 코드는 10분 후 만료되며 한 번만 사용할 수 있습니다."
             ),
             color=discord.Color.blue()
@@ -757,11 +757,11 @@ async def roblox_link_panel_install(interaction: discord.Interaction):
     embed = discord.Embed(
         title="🚆 하나철도공사 Roblox 계정 연동",
         description=(
-            "Discord 계정과 Roblox 계정을 연결하려면 아래 버튼을 눌러주세요.\\n\\n"
-            "1. **Roblox 계정 연동** 버튼을 누릅니다.\\n"
-            "2. 개인 메시지로 받은 인증 코드를 확인합니다.\\n"
-            "3. 하나철도공사 Roblox 게임에서 `!연동 인증코드`를 입력합니다.\\n"
-            "4. 연동이 완료되면 Discord에서 `/연동상태`로 확인할 수 있습니다.\\n\\n"
+            "Discord 계정과 Roblox 계정을 연결하려면 아래 버튼을 눌러주세요.\n\n"
+            "1. **Roblox 계정 연동** 버튼을 누릅니다.\n"
+            "2. 개인 메시지로 받은 인증 코드를 확인합니다.\n"
+            "3. 하나철도공사 Roblox 게임에서 `!연동 인증코드`를 입력합니다.\n"
+            "4. 연동이 완료되면 Discord에서 `/연동상태`로 확인할 수 있습니다.\n\n"
             "인증 코드는 10분 동안 유효하며 한 번만 사용할 수 있습니다."
         ),
         color=discord.Color.blue()
