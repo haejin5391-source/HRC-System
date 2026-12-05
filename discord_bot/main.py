@@ -984,138 +984,25 @@ async def employee_department_change(
 
 
 # =====================================================
-# 12.1 Roblox 계정 연동 버튼 패널
-# =====================================================
-
-class RobloxLinkView(discord.ui.View):
-    def __init__(self):
-        super().__init__(timeout=None)
-
-    @discord.ui.button(
-        label="Roblox 계정 연동",
-        style=discord.ButtonStyle.primary,
-        custom_id="hrc:roblox_link:start",
-        emoji="🔗"
-    )
-    async def start_link(
-        self,
-        interaction: discord.Interaction,
-        button: discord.ui.Button
-    ):
-        await interaction.response.defer(ephemeral=True)
-
-        status, data = await api_request(
-            "POST",
-            "/api/v1/roblox/link/discord/start",
-            {"discord_user_id": str(interaction.user.id)}
-        )
-
-        if status not in (200, 201):
-            await interaction.followup.send(
-                f"연동 코드 발급 실패\n{get_error_message(data)}",
-                ephemeral=True
-            )
-            return
-
-        code = data.get("code")
-        if not code:
-            await interaction.followup.send(
-                "서버에서 인증 코드를 받지 못했습니다. 담당자에게 문의해 주세요.",
-                ephemeral=True
-            )
-            return
-
-        embed = discord.Embed(
-            title="Roblox 계정 연동 코드",
-            description=(
-                "하나철도공사 Roblox 게임에 접속한 뒤 채팅에 아래 명령어를 입력하세요.\n\n"
-                f"`!연동 {code}`\n\n"
-                "인증 코드는 10분 후 만료되며 한 번만 사용할 수 있습니다."
-            ),
-            color=discord.Color.blue()
-        )
-        await interaction.followup.send(embed=embed, ephemeral=True)
-
-
-# View를 재시작 후에도 동작하도록 등록
-bot.add_view(RobloxLinkView())
-
-
-
-# =====================================================
 # 12. Roblox 계정 연동 및 그룹 역할 명령어
 # =====================================================
 
 @bot.tree.command(
-    name="연동패널설치",
-    description="현재 채널에 Roblox 계정 연동 패널을 설치합니다. (인사담당자 전용)"
+    name="연동서버링크",
+    description="하나철도공사 Roblox 계정 인증 게임 링크를 안내합니다."
 )
 @app_commands.guild_only()
-async def roblox_link_panel_install(interaction: discord.Interaction):
-    if not await check_hr_permission(interaction):
-        return
-
-    if not isinstance(interaction.channel, discord.TextChannel):
-        await interaction.response.send_message(
-            "텍스트 채널에서 실행해 주세요.",
-            ephemeral=True
-        )
-        return
-
+async def roblox_link_server(interaction: discord.Interaction):
     embed = discord.Embed(
-        title="🚆 하나철도공사 Roblox 계정 연동",
+        title="하나철도공사 Roblox 계정 인증 게임",
         description=(
-            "Discord 계정과 Roblox 계정을 연결하려면 아래 버튼을 눌러주세요.\n\n"
-            "1. **Roblox 계정 연동** 버튼을 누릅니다.\n"
-            "2. 개인 메시지로 받은 인증 코드를 확인합니다.\n"
-            "3. 하나철도공사 Roblox 게임에서 `!연동 인증코드`를 입력합니다.\n"
-            "4. 연동이 완료되면 Discord에서 `/연동상태`로 확인할 수 있습니다.\n\n"
-            "인증 코드는 10분 동안 유효하며 한 번만 사용할 수 있습니다."
+            "아래 링크를 눌러 하나철도공사 Roblox 게임에 접속하세요.\n\n"
+            "[Roblox 게임 접속하기](https://www.roblox.com/ko/games/107223200936567/unnamed)"
         ),
         color=discord.Color.blue()
     )
     embed.set_footer(text="HANA RAILROAD CORPORATION · ACCOUNT LINK")
-    await interaction.response.send_message(
-        "이 채널에 계정 연동 패널을 설치했습니다.",
-        ephemeral=True
-    )
-    await interaction.channel.send(
-        embed=embed,
-        view=RobloxLinkView()
-    )
-
-
-@bot.tree.command(
-    name="로블록스연동",
-    description="Discord 계정과 Roblox 계정 연동을 시작합니다."
-)
-@app_commands.guild_only()
-async def roblox_link_start(interaction: discord.Interaction):
-    await interaction.response.defer(ephemeral=True)
-    status, data = await api_request(
-        "POST",
-        "/api/v1/roblox/link/discord/start",
-        {"discord_user_id": str(interaction.user.id)}
-    )
-    if status not in (200, 201):
-        await interaction.followup.send(
-            f"연동 코드 발급 실패\n{get_error_message(data)}",
-            ephemeral=True
-        )
-        return
-
-    code = data.get("code", "코드 확인 불가")
-    embed = discord.Embed(
-        title="Roblox 계정 연동",
-        description=(
-            "하나철도공사 Roblox 게임에 접속한 뒤 채팅에 "
-            + "!연동 " + str(code) + " 를 입력하세요.\n\n"
-            + "인증 코드: " + str(code) + "\n\n"
-            + "코드는 10분 후 만료되며 한 번만 사용할 수 있습니다."
-        ),
-        color=discord.Color.blue()
-    )
-    await interaction.followup.send(embed=embed, ephemeral=True)
+    await interaction.response.send_message(embed=embed)
 
 
 @bot.tree.command(
@@ -1174,7 +1061,7 @@ async def roblox_link_status(interaction: discord.Interaction):
     link = data.get("link")
     if not data.get("linked") or not link:
         await interaction.followup.send(
-            "현재 연결된 Roblox 계정이 없습니다. /로블록스연동으로 시작할 수 있습니다.",
+            "현재 연결된 Roblox 계정이 없습니다. /연동서버링크에서 인증 게임에 접속한 뒤 연동을 진행해 주세요.",
             ephemeral=True
         )
         return
