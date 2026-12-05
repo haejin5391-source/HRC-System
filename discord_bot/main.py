@@ -162,12 +162,29 @@ def get_error_message(data: dict) -> str:
     detail = data.get("detail", "알 수 없는 오류")
 
     if isinstance(detail, dict):
-        detail = detail.get(
-            "message",
-            str(detail)
-        )
+        message = detail.get("message", "요청에 실패했습니다.")
+        supabase_error = detail.get("supabase_error")
 
-    return str(detail)[:1000]
+        if isinstance(supabase_error, dict):
+            code = supabase_error.get("code")
+            error_message = supabase_error.get("message")
+            hint = supabase_error.get("hint")
+            details = supabase_error.get("details")
+
+            parts = [str(message)]
+            if code:
+                parts.append(f"오류 코드: {code}")
+            if error_message:
+                parts.append(f"상세 내용: {error_message}")
+            if details:
+                parts.append(f"추가 정보: {details}")
+            if hint:
+                parts.append(f"해결 힌트: {hint}")
+            detail = "\\n".join(parts)
+        else:
+            detail = message
+
+    return str(detail)[:1800]
 
 
 def employee_embed(employee: dict):
