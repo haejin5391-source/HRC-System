@@ -782,6 +782,104 @@ async def employee_position_change(
 
 
 
+
+# =====================================================
+# 12. /부서변경
+# =====================================================
+
+@bot.tree.command(
+    name="부서변경",
+    description="직원의 소속 부서를 변경합니다."
+)
+@app_commands.guild_only()
+@app_commands.describe(
+    employee_number="부서를 변경할 직원의 고유번호를 입력하세요.",
+    department="공식 조직도에서 변경할 소속 부서를 선택하세요."
+)
+@app_commands.choices(
+    department=[
+        app_commands.Choice(name="경영본부", value="경영본부"),
+        app_commands.Choice(name="경영기획부", value="경영기획부"),
+        app_commands.Choice(name="경영지원본부", value="경영지원본부"),
+        app_commands.Choice(name="인사총무부", value="인사총무부"),
+        app_commands.Choice(name="재정회계부", value="재정회계부"),
+        app_commands.Choice(name="정보보안부", value="정보보안부"),
+        app_commands.Choice(name="여객사업본부", value="여객사업본부"),
+        app_commands.Choice(name="여객운영부", value="여객운영부"),
+        app_commands.Choice(name="여객서비스부", value="여객서비스부"),
+        app_commands.Choice(name="역무관리부", value="역무관리부"),
+        app_commands.Choice(name="물류사업본부", value="물류사업본부"),
+        app_commands.Choice(name="화물운송부", value="화물운송부"),
+        app_commands.Choice(name="물류운영부", value="물류운영부"),
+        app_commands.Choice(name="기술안전본부", value="기술안전본부"),
+        app_commands.Choice(name="철도기술부", value="철도기술부"),
+        app_commands.Choice(name="시설관리부", value="시설관리부"),
+        app_commands.Choice(name="안전관리부", value="안전관리부"),
+        app_commands.Choice(name="감사실", value="감사실"),
+        app_commands.Choice(name="홍보실", value="홍보실")
+    ]
+)
+async def employee_department_change(
+    interaction: discord.Interaction,
+    employee_number: str,
+    department: app_commands.Choice[str]
+):
+    if not await check_hr_permission(interaction):
+        return
+
+    await interaction.response.defer(ephemeral=True)
+
+    endpoint = (
+        "/api/v1/employees/"
+        + quote(employee_number, safe="")
+    )
+
+    status, data = await api_request(
+        "PATCH",
+        endpoint,
+        {"department": department.value}
+    )
+
+    if status != 200:
+        await interaction.followup.send(
+            f"❌ 부서 변경 실패\\n{get_error_message(data)}",
+            ephemeral=True
+        )
+        return
+
+    employee = data.get("employee", {})
+
+    embed = discord.Embed(
+        title="✅ 직원 부서 변경 완료",
+        description=(
+            f"직원번호: **{employee_number}**\\n"
+            f"변경된 부서: **{department.value}**"
+        ),
+        color=discord.Color.green()
+    )
+    embed.add_field(
+        name="직원 이름",
+        value=employee.get("employee_name", "-"),
+        inline=True
+    )
+    embed.add_field(
+        name="현재 직급",
+        value=employee.get("grade", "-"),
+        inline=True
+    )
+    embed.add_field(
+        name="현재 직책",
+        value=employee.get("position", "-"),
+        inline=True
+    )
+
+    await interaction.followup.send(
+        embed=embed,
+        ephemeral=True
+    )
+
+
+
 # =====================================================
 # 12.1 Roblox 계정 연동 버튼 패널
 # =====================================================
