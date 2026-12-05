@@ -788,14 +788,11 @@ async def discord_link_confirm(
     authenticated: bool = Depends(require_api_key)
 ):
     code_row = await consume_link_code(request.code)
-    if (
-        not code_row
-        or code_row.get("flow") != "roblox_to_discord"
-        or str(code_row.get("discord_user_id") or "") != ""
-    ):
-        # Roblox 게임에서 발급한 코드만 Discord에서 확인할 수 있다.
-        if not code_row or code_row.get("flow") != "roblox_to_discord":
-            raise HTTPException(status_code=400, detail="만료되었거나 올바르지 않은 인증 코드입니다.")
+    # Roblox 게임에서 발급한 코드만 Discord에서 확인할 수 있다.
+    if not code_row or code_row.get("flow") != "roblox_to_discord":
+        raise HTTPException(status_code=400, detail="만료되었거나 올바르지 않은 인증 코드입니다.")
+    if code_row.get("discord_user_id"):
+        raise HTTPException(status_code=400, detail="이미 다른 방식으로 사용된 인증 코드입니다.")
 
     return await finalize_roblox_link(
         request.discord_user_id,
@@ -895,6 +892,18 @@ async def config_check():
         ),
         "hr_api_secret_configured": bool(
             os.getenv("HR_API_SECRET")
+        ),
+        "roblox_group_id_configured": bool(
+            os.getenv("ROBLOX_GROUP_ID")
+        ),
+        "roblox_open_cloud_key_configured": bool(
+            os.getenv("ROBLOX_OPEN_CLOUD_API_KEY")
+        ),
+        "roblox_game_secret_configured": bool(
+            os.getenv("ROBLOX_GAME_SECRET")
+        ),
+        "roblox_role_map_configured": bool(
+            os.getenv("ROBLOX_ROLE_MAP_JSON")
         )
     }
 
