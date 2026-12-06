@@ -453,6 +453,55 @@ async def find_employee_matches(guild: discord.Guild, query: str):
     return matches
 
 
+class EmployeeMatchSelect(discord.ui.Select):
+    def __init__(self, parent):
+        self.parent_view = parent
+        options = [
+            discord.SelectOption(
+                label=f"{item.get('employee_name', '직원')} · {item.get('employee_number', '-')}"[:100],
+                description=f"{item.get('department') or '부서 미지정'} / {item.get('position') or '직책 미지정'}"[:100],
+                value=str(item.get("employee_number"))
+            )
+            for item in parent.matches[:25]
+        ]
+        super().__init__(placeholder="대상 직원을 선택하세요", min_values=1, max_values=1, options=options)
+
+    async def callback(self, interaction: discord.Interaction):
+        employee = next(
+            item for item in self.parent_view.matches
+            if str(item.get("employee_number")) == self.values[0]
+        )
+        if self.parent_view.payload is None:
+            await interaction.response.send_message(embed=employee_embed(employee), ephemeral=True)
+            return
+        status, data = await api_request(
+            "PATCH",
+            "/api/v1/employees/" + quote(self.values[0], safe=""),
+            self.parent_view.payload
+        )
+        if status != 200:
+            await interaction.response.send_message(
+                f"변경 실패\n{get_error_message(data)}", ephemeral=True
+            )
+            return
+        updated = data.get("employee", employee)
+        sync_message = ""
+        if "department" in self.parent_view.payload:
+            sync_message = await apply_department_profile(interaction.guild, updated)
+        await interaction.response.send_message(
+            f"직원 정보 변경 완료: **{updated.get('employee_name')} ({updated.get('employee_number')})**\n{sync_message}",
+            ephemeral=True
+        )
+
+
+class EmployeeMatchView(discord.ui.View):
+    def __init__(self, matches, payload=None):
+        super().__init__(timeout=120)
+        self.matches = matches
+        self.payload = payload
+        self.add_item(EmployeeMatchSelect(self))
+
+
 async def apply_department_profile(guild: discord.Guild, employee: dict):
     discord_id = employee.get("discord_user_id")
     if not discord_id:
@@ -668,133 +717,51 @@ async def employee_register(
 
 @bot.tree.command(
     name="직원조회",
-    description="하나철도공사 직원 정보를 조회합니다."
+    description="Roblox 또는 Discord 닉네임으로 직원을 조회합니다."
 )
 @app_commands.guild_only()
-@app_commands.describe(
-    employee_number="조회할 직원의 고유번호를 입력하세요. 비워두면 전체 직원 명부를 조회합니다."
-)
-async def employee_search(
-    interaction: discord.Interaction,
-    employee_number: str = None
-):
-
+@app_commands.describe(query="Roblox 닉네임 또는 Discord 서버 닉네임 (생략하면 전체 명부)")
+async def employee_search(interaction: discord.Interaction, query: str = None):
     if not await check_hr_permission(interaction):
         return
-
-    await interaction.response.defer(
-        ephemeral=True
-    )
-
-    if employee_number:
-        endpoint = (
-            "/api/v1/employees/"
-            + quote(employee_number, safe="")
-        )
-
-        status, data = await api_request(
-            "GET",
-            endpoint
-        )
-
-        if status != 200:
-            await interaction.followup.send(
-                f"❌ 직원 조회 실패\n{get_error_message(data)}",
-                ephemeral=True
-            )
+    await interaction.response.defer(ephemeral=True)
+    if query:
+        try:
+            matches = await find_employee_matches(interaction.guild, query)
+        except Exception as error:
+            await interaction.followup.send(f"직원 검색 실패: {error}", ephemeral=True)
             return
-
-        employee = data.get("employee")
-
-        if not employee:
+        if not matches:
+            await interaction.followup.send("일치하는 직원을 찾을 수 없습니다.", ephemeral=True)
+        elif len(matches) == 1:
+            await interaction.followup.send(embed=employee_embed(matches[0]), ephemeral=True)
+        else:
             await interaction.followup.send(
-                "직원 정보를 찾을 수 없습니다.",
-                ephemeral=True
+                f"'{query}' 검색 결과가 {len(matches)}명입니다. 대상 직원을 선택하세요.",
+                view=EmployeeMatchView(matches), ephemeral=True
             )
-            return
+        return
 
-        await interaction.followup.send(
-            embed=employee_embed(employee),
-            ephemeral=True
+    status, data = await api_request("GET", "/api/v1/employees")
+    if status != 200:
+        await interaction.followup.send(f"직원 목록 조회 실패\n{get_error_message(data)}", ephemeral=True)
+        return
+    employees = data.get("employees", [])
+    if not employees:
+        await interaction.followup.send("등록된 직원이 없습니다.", ephemeral=True)
+        return
+    embed = discord.Embed(title="하나철도공사 직원 명부", description=f"총 **{len(employees)}명**", color=discord.Color.blue())
+    for employee in employees[:20]:
+        embed.add_field(
+            name=f"{employee.get('employee_name', '이름 없음')} ({employee.get('employee_number', '-')})",
+            value=f"부서: {employee.get('department') or '-'}\n직급: {employee.get('grade') or '-'}\n직책: {employee.get('position') or '-'}",
+            inline=False
         )
+    await interaction.followup.send(embed=embed, ephemeral=True)
 
-    else:
-        status, data = await api_request(
-            "GET",
-            "/api/v1/employees"
-        )
 
-        if status != 200:
-            await interaction.followup.send(
-                f"❌ 직원 목록 조회 실패\n{get_error_message(data)}",
-                ephemeral=True
-            )
-            return
-
-        employees = data.get("employees", [])
-
-        if not employees:
-            await interaction.followup.send(
-                "등록된 직원이 없습니다.",
-                ephemeral=True
-            )
-            return
-
-        embed = discord.Embed(
-            title="하나철도공사 직원 명부",
-            description=(
-                f"총 **{len(employees)}명**의 직원이 등록되어 있습니다."
-            ),
-            color=discord.Color.blue()
-        )
-
-        for employee in employees[:20]:
-
-            name = employee.get(
-                "employee_name",
-                "이름 없음"
-            )
-
-            number = employee.get(
-                "employee_number",
-                "-"
-            )
-
-            grade = employee.get(
-                "grade",
-                "-"
-            )
-
-            position = employee.get(
-                "position",
-                "-"
-            )
-
-            department = employee.get(
-                "department",
-                "-"
-            )
-
-            embed.add_field(
-                name=f"{name} ({number})",
-                value=(
-                    f"직급: {grade}\n"
-                    f"직책: {position}\n"
-                    f"부서: {department}"
-                ),
-                inline=False
-            )
-
-        if len(employees) > 20:
-            embed.set_footer(
-                text="처음 20명만 표시했습니다."
-            )
-
-        await interaction.followup.send(
-            embed=embed,
-            ephemeral=True
-        )
-
+# =====================================================
+# 10. /직급변경
 
 # =====================================================
 # 10. /직급변경
@@ -802,84 +769,41 @@ async def employee_search(
 
 @bot.tree.command(
     name="직급변경",
-    description="직원의 직급을 변경합니다."
+    description="닉네임으로 직원을 검색해 직급을 변경합니다."
 )
 @app_commands.guild_only()
-@app_commands.describe(
-    employee_number="직급을 변경할 직원의 고유번호를 입력하세요.",
-    grade="변경할 직급을 선택하세요."
-)
-@app_commands.choices(
-    grade=[
-        app_commands.Choice(name="1급", value="1급"),
-        app_commands.Choice(name="2급", value="2급"),
-        app_commands.Choice(name="3급", value="3급"),
-        app_commands.Choice(name="4급", value="4급"),
-        app_commands.Choice(name="5급", value="5급"),
-        app_commands.Choice(name="6급", value="6급")
-    ]
-)
-async def employee_grade_change(
-    interaction: discord.Interaction,
-    employee_number: str,
-    grade: app_commands.Choice[str]
-):
-
+@app_commands.describe(query="Roblox 닉네임 또는 Discord 서버 닉네임", grade="변경할 직급")
+@app_commands.choices(grade=[
+    app_commands.Choice(name=value, value=value)
+    for value in ["1급", "2급", "3급", "4급", "5급", "6급"]
+])
+async def employee_grade_change(interaction: discord.Interaction, query: str, grade: app_commands.Choice[str]):
     if not await check_hr_permission(interaction):
         return
-
-    await interaction.response.defer(
-        ephemeral=True
-    )
-
-    payload = {
-        "grade": grade.value
-    }
-
-    endpoint = (
-        "/api/v1/employees/"
-        + quote(employee_number, safe="")
-    )
-
-    status, data = await api_request(
-        "PATCH",
-        endpoint,
-        payload
-    )
-
-    if status != 200:
-        await interaction.followup.send(
-            f"❌ 직급 변경 실패\n{get_error_message(data)}",
-            ephemeral=True
-        )
+    await interaction.response.defer(ephemeral=True)
+    try:
+        matches = await find_employee_matches(interaction.guild, query)
+    except Exception as error:
+        await interaction.followup.send(f"직원 검색 실패: {error}", ephemeral=True)
         return
+    if not matches:
+        await interaction.followup.send("일치하는 직원을 찾을 수 없습니다.", ephemeral=True)
+    elif len(matches) > 1:
+        await interaction.followup.send(
+            "검색 결과가 여러 명입니다. 변경할 직원을 선택하세요.",
+            view=EmployeeMatchView(matches, {"grade": grade.value}), ephemeral=True
+        )
+    else:
+        employee = matches[0]
+        status, data = await api_request("PATCH", "/api/v1/employees/" + quote(employee["employee_number"], safe=""), {"grade": grade.value})
+        if status != 200:
+            await interaction.followup.send(f"직급 변경 실패\n{get_error_message(data)}", ephemeral=True)
+        else:
+            await interaction.followup.send(embed=employee_embed(data.get("employee", employee)), ephemeral=True)
 
-    employee = data.get("employee", {})
 
-    embed = discord.Embed(
-        title="✅ 직원 직급 변경 완료",
-        description=(
-            f"직원번호: **{employee_number}**\n"
-            f"변경된 직급: **{grade.value}**"
-        ),
-        color=discord.Color.green()
-    )
-
-    embed.add_field(
-        name="직원 이름",
-        value=employee.get("employee_name", "-")
-    )
-
-    embed.add_field(
-        name="현재 직책",
-        value=employee.get("position", "-")
-    )
-
-    await interaction.followup.send(
-        embed=embed,
-        ephemeral=True
-    )
-
+# =====================================================
+# 11. /직책변경
 
 # =====================================================
 # 11. /직책변경
@@ -887,89 +811,41 @@ async def employee_grade_change(
 
 @bot.tree.command(
     name="직책변경",
-    description="직원의 직책을 변경합니다."
+    description="닉네임으로 직원을 검색해 직책을 변경합니다."
 )
 @app_commands.guild_only()
-@app_commands.describe(
-    employee_number="직책을 변경할 직원의 고유번호를 입력하세요.",
-    position="변경할 직책을 선택하세요."
-)
-@app_commands.choices(
-    position=[
-        app_commands.Choice(name="사장", value="사장"),
-        app_commands.Choice(name="부사장", value="부사장"),
-        app_commands.Choice(name="상임이사", value="상임이사"),
-        app_commands.Choice(name="비상임이사", value="비상임이사"),
-        app_commands.Choice(name="상임감사", value="상임감사"),
-        app_commands.Choice(name="본부장", value="본부장"),
-        app_commands.Choice(name="감사실장", value="감사실장"),
-        app_commands.Choice(name="홍보실장", value="홍보실장"),
-        app_commands.Choice(name="차장", value="차장")
-    ]
-)
-async def employee_position_change(
-    interaction: discord.Interaction,
-    employee_number: str,
-    position: app_commands.Choice[str]
-):
-
+@app_commands.describe(query="Roblox 닉네임 또는 Discord 서버 닉네임", position="변경할 직책")
+@app_commands.choices(position=[
+    app_commands.Choice(name=value, value=value)
+    for value in ["사장", "부사장", "상임이사", "비상임이사", "상임감사", "본부장", "감사실장", "홍보실장", "차장"]
+])
+async def employee_position_change(interaction: discord.Interaction, query: str, position: app_commands.Choice[str]):
     if not await check_hr_permission(interaction):
         return
-
-    await interaction.response.defer(
-        ephemeral=True
-    )
-
-    payload = {
-        "position": position.value
-    }
-
-    endpoint = (
-        "/api/v1/employees/"
-        + quote(employee_number, safe="")
-    )
-
-    status, data = await api_request(
-        "PATCH",
-        endpoint,
-        payload
-    )
-
-    if status != 200:
-        await interaction.followup.send(
-            f"❌ 직책 변경 실패\n{get_error_message(data)}",
-            ephemeral=True
-        )
+    await interaction.response.defer(ephemeral=True)
+    try:
+        matches = await find_employee_matches(interaction.guild, query)
+    except Exception as error:
+        await interaction.followup.send(f"직원 검색 실패: {error}", ephemeral=True)
         return
-
-    employee = data.get("employee", {})
-
-    embed = discord.Embed(
-        title="✅ 직원 직책 변경 완료",
-        description=(
-            f"직원번호: **{employee_number}**\n"
-            f"변경된 직책: **{position.value}**"
-        ),
-        color=discord.Color.green()
-    )
-
-    embed.add_field(
-        name="직원 이름",
-        value=employee.get("employee_name", "-")
-    )
-
-    embed.add_field(
-        name="현재 직급",
-        value=employee.get("grade", "-")
-    )
-
-    await interaction.followup.send(
-        embed=embed,
-        ephemeral=True
-    )
+    if not matches:
+        await interaction.followup.send("일치하는 직원을 찾을 수 없습니다.", ephemeral=True)
+    elif len(matches) > 1:
+        await interaction.followup.send(
+            "검색 결과가 여러 명입니다. 변경할 직원을 선택하세요.",
+            view=EmployeeMatchView(matches, {"position": position.value}), ephemeral=True
+        )
+    else:
+        employee = matches[0]
+        status, data = await api_request("PATCH", "/api/v1/employees/" + quote(employee["employee_number"], safe=""), {"position": position.value})
+        if status != 200:
+            await interaction.followup.send(f"직책 변경 실패\n{get_error_message(data)}", ephemeral=True)
+        else:
+            await interaction.followup.send(embed=employee_embed(data.get("employee", employee)), ephemeral=True)
 
 
-
+# =====================================================
+# 12. /부서변경
 
 # =====================================================
 # 12. /부서변경
@@ -977,96 +853,46 @@ async def employee_position_change(
 
 @bot.tree.command(
     name="부서변경",
-    description="직원의 소속 부서를 변경합니다."
+    description="닉네임으로 직원을 검색해 소속 부서를 변경합니다."
 )
 @app_commands.guild_only()
-@app_commands.describe(
-    employee_number="부서를 변경할 직원의 고유번호를 입력하세요.",
-    department="공식 조직도에서 변경할 소속 부서를 선택하세요."
-)
-@app_commands.choices(
-    department=[
-        app_commands.Choice(name="경영본부", value="경영본부"),
-        app_commands.Choice(name="경영기획부", value="경영기획부"),
-        app_commands.Choice(name="경영지원본부", value="경영지원본부"),
-        app_commands.Choice(name="인사총무부", value="인사총무부"),
-        app_commands.Choice(name="재정회계부", value="재정회계부"),
-        app_commands.Choice(name="정보보안부", value="정보보안부"),
-        app_commands.Choice(name="여객사업본부", value="여객사업본부"),
-        app_commands.Choice(name="여객운영부", value="여객운영부"),
-        app_commands.Choice(name="여객서비스부", value="여객서비스부"),
-        app_commands.Choice(name="역무관리부", value="역무관리부"),
-        app_commands.Choice(name="물류사업본부", value="물류사업본부"),
-        app_commands.Choice(name="화물운송부", value="화물운송부"),
-        app_commands.Choice(name="물류운영부", value="물류운영부"),
-        app_commands.Choice(name="기술안전본부", value="기술안전본부"),
-        app_commands.Choice(name="철도기술부", value="철도기술부"),
-        app_commands.Choice(name="시설관리부", value="시설관리부"),
-        app_commands.Choice(name="안전관리부", value="안전관리부"),
-        app_commands.Choice(name="감사실", value="감사실"),
-        app_commands.Choice(name="홍보실", value="홍보실")
-    ]
-)
-async def employee_department_change(
-    interaction: discord.Interaction,
-    employee_number: str,
-    department: app_commands.Choice[str]
-):
+@app_commands.describe(query="Roblox 닉네임 또는 Discord 서버 닉네임", department="변경할 부서")
+@app_commands.choices(department=[
+    app_commands.Choice(name=value, value=value)
+    for value in ["경영본부", "경영지원본부", "여객사업본부", "물류사업본부", "기술안전본부", "감사실", "홍보실"]
+])
+async def employee_department_change(interaction: discord.Interaction, query: str, department: app_commands.Choice[str]):
     if not await check_hr_permission(interaction):
         return
-
     await interaction.response.defer(ephemeral=True)
-
-    endpoint = (
-        "/api/v1/employees/"
-        + quote(employee_number, safe="")
-    )
-
-    status, data = await api_request(
-        "PATCH",
-        endpoint,
-        {"department": department.value}
-    )
-
-    if status != 200:
-        await interaction.followup.send(
-            f"❌ 부서 변경 실패\\n{get_error_message(data)}",
-            ephemeral=True
-        )
+    try:
+        matches = await find_employee_matches(interaction.guild, query)
+    except Exception as error:
+        await interaction.followup.send(f"직원 검색 실패: {error}", ephemeral=True)
         return
-
-    employee = data.get("employee", {})
-
-    embed = discord.Embed(
-        title="✅ 직원 부서 변경 완료",
-        description=(
-            f"직원번호: **{employee_number}**\\n"
-            f"변경된 부서: **{department.value}**"
-        ),
-        color=discord.Color.green()
-    )
-    embed.add_field(
-        name="직원 이름",
-        value=employee.get("employee_name", "-"),
-        inline=True
-    )
-    embed.add_field(
-        name="현재 직급",
-        value=employee.get("grade", "-"),
-        inline=True
-    )
-    embed.add_field(
-        name="현재 직책",
-        value=employee.get("position", "-"),
-        inline=True
-    )
-
-    await interaction.followup.send(
-        embed=embed,
-        ephemeral=True
-    )
+    if not matches:
+        await interaction.followup.send("일치하는 직원을 찾을 수 없습니다.", ephemeral=True)
+    elif len(matches) > 1:
+        await interaction.followup.send(
+            "검색 결과가 여러 명입니다. 변경할 직원을 선택하세요.",
+            view=EmployeeMatchView(matches, {"department": department.value}), ephemeral=True
+        )
+    else:
+        employee = matches[0]
+        status, data = await api_request("PATCH", "/api/v1/employees/" + quote(employee["employee_number"], safe=""), {"department": department.value})
+        if status != 200:
+            await interaction.followup.send(f"부서 변경 실패\n{get_error_message(data)}", ephemeral=True)
+        else:
+            updated = data.get("employee", employee)
+            sync_message = await apply_department_profile(interaction.guild, updated)
+            await interaction.followup.send(
+                f"부서 변경 완료: **{updated.get('employee_name')} → {department.value}**\n{sync_message}",
+                ephemeral=True
+            )
 
 
+# =====================================================
+# 12. Roblox 계정 연동 및 그룹 역할 명령어
 
 # =====================================================
 # 12. Roblox 계정 연동 및 그룹 역할 명령어
