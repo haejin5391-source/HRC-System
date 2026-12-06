@@ -681,8 +681,14 @@ class EmployeeRegisterSelectView(discord.ui.View):
             )
             return
 
+        profile_sync = ""
+        if interaction.guild:
+            profile_sync = await apply_department_profile(interaction.guild, employee)
+
         embed = employee_embed(employee)
         embed.title = "✅ 직원 등록 완료"
+        if profile_sync:
+            embed.description = profile_sync
         embed.description = "하나철도공사 직원 등록이 완료되었습니다."
         embed.color = discord.Color.green()
 
