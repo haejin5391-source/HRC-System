@@ -608,6 +608,23 @@ class EmployeeRegisterSelect(discord.ui.Select):
         await interaction.response.defer()
 
 
+async def find_existing_registration_employee(roblox_username: str, discord_user_id: str):
+    status, data = await api_request("GET", "/api/v1/employees")
+    if status != 200:
+        raise RuntimeError(get_error_message(data))
+
+    username_key = roblox_username.strip().casefold()
+    discord_key = str(discord_user_id)
+
+    for employee in data.get("employees", []):
+        existing_name = str(employee.get("employee_name") or "").strip().casefold()
+        existing_discord_id = str(employee.get("discord_user_id") or "")
+        if existing_name == username_key or existing_discord_id == discord_key:
+            return employee
+
+    return None
+
+
 class EmployeeRegisterSelectView(discord.ui.View):
     def __init__(self, roblox_username, discord_user_id):
         super().__init__(timeout=300)
@@ -657,6 +674,30 @@ class EmployeeRegisterSelectView(discord.ui.View):
             "discord_user_id": self.discord_user_id
         }
 
+        # 신규 등록 전에 Roblox 닉네임과 Discord 계정의 기존 등록 여부를 확인합니다.
+        try:
+            existing_employee = await find_existing_registration_employee(
+                self.roblox_username,
+                self.discord_user_id
+            )
+        except Exception as error:
+            await interaction.followup.send(
+                f"직원 중복 확인 실패: {error}\\n안전한 등록을 위해 신규 등록을 중단했습니다.",
+                ephemeral=True
+            )
+            return
+
+        if existing_employee:
+            embed = employee_embed(existing_employee)
+            embed.title = "이미 등록된 직원"
+            embed.description = (
+                "해당 Roblox 계정 또는 Discord 계정은 이미 직원 명부에 등록되어 있습니다.\\n"
+                "기존 직원 정보를 유지했으며 신규 등록은 진행하지 않았습니다."
+            )
+            embed.color = discord.Color.orange()
+            await interaction.followup.send(embed=embed, ephemeral=True)
+            return
+
         status, data = await api_request(
             "POST",
             "/api/v1/employees",
@@ -664,8 +705,36 @@ class EmployeeRegisterSelectView(discord.ui.View):
         )
 
         if status not in (200, 201):
+            error_text = get_error_message(data)
+            if "23505" in error_text or "employees_roblox_user_id_key" in error_text or "employees_discord_user_id_key" in error_text:
+                # 사전 확인 직후 다른 등록 요청이 처리된 경우도 안전하게 안내합니다.
+                try:
+                    existing_employee = await find_existing_registration_employee(
+                        self.roblox_username,
+                        self.discord_user_id
+                    )
+                except Exception:
+                    existing_employee = None
+
+                if existing_employee:
+                    embed = employee_embed(existing_employee)
+                    embed.title = "이미 등록된 직원"
+                    embed.description = (
+                        "해당 계정은 이미 직원 명부에 등록되어 있습니다.\\n"
+                        "기존 직원 정보를 변경하거나 삭제하지 않았습니다."
+                    )
+                    embed.color = discord.Color.orange()
+                    await interaction.followup.send(embed=embed, ephemeral=True)
+                else:
+                    await interaction.followup.send(
+                        "이미 등록된 Roblox 계정 또는 Discord 계정입니다.\\n"
+                        "신규 등록은 취소했습니다. /직원조회에서 기존 직원을 확인해 주세요.",
+                        ephemeral=True
+                    )
+                return
+
             await interaction.followup.send(
-                f"❌ 직원 등록 실패\n{get_error_message(data)}",
+                f"❌ 직원 등록 실패\\n{error_text}",
                 ephemeral=True
             )
             return
