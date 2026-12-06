@@ -651,12 +651,10 @@ class EmployeeRegisterSelectView(discord.ui.View):
 )
 @app_commands.guild_only()
 @app_commands.describe(
-    roblox_username="등록할 Roblox 닉네임",
     discord_member="등록할 Discord 서버 사용자"
 )
 async def employee_register(
     interaction: discord.Interaction,
-    roblox_username: str,
     discord_member: discord.Member
 ):
     if not await check_hr_permission(interaction):
