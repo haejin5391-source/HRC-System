@@ -17,7 +17,7 @@ from pydantic import BaseModel, Field
 app = FastAPI(
     title="Hana Railroad Corporation API",
     description="하나철도공사 통합 운영 API",
-    version="1.4.0"
+    version="1.5.0"
 )
 
 ROBLOX_API_URL = "https://users.roblox.com/v1/users"
@@ -151,6 +151,19 @@ async def supabase_insert(
     return response.json()
 
 
+async def supabase_delete(table: str, filters: dict):
+    url, _ = get_supabase_settings()
+    headers = supabase_headers()
+    headers["Prefer"] = "return=representation"
+    async with httpx.AsyncClient(timeout=20.0) as client:
+        response = await client.delete(
+            f"{url}/rest/v1/{table}", headers=headers, params=filters
+        )
+    if not response.is_success:
+        handle_supabase_error(response)
+    return response.json()
+
+
 async def supabase_patch(
     table: str,
     filters: dict,
@@ -223,7 +236,8 @@ async def get_roblox_user(roblox_user_id: int):
 
         return {
             "roblox_user_id": returned_id,
-            "username": username
+            "username": username,
+            "description": user_data.get("description") or ""
         }
 
     except httpx.RequestError:
@@ -233,17 +247,36 @@ async def get_roblox_user(roblox_user_id: int):
         )
 
 
+async def get_roblox_user_by_username(username: str):
+    username = username.strip()
+    if not username:
+        raise HTTPException(status_code=400, detail="Roblox 닉네임을 입력하세요.")
+    try:
+        async with httpx.AsyncClient(timeout=15.0) as client:
+            response = await client.post(
+                "https://users.roblox.com/v1/usernames/users",
+                json={"usernames": [username], "excludeBannedUsers": False}
+            )
+        if response.status_code == 429:
+            raise HTTPException(status_code=503, detail="Roblox API 요청이 많습니다. 잠시 후 다시 시도하세요.")
+        if not response.is_success:
+            raise HTTPException(status_code=502, detail="Roblox 닉네임 조회에 실패했습니다.")
+        rows = response.json().get("data") or []
+        if not rows:
+            raise HTTPException(status_code=404, detail="해당 Roblox 닉네임을 찾을 수 없습니다.")
+        return await get_roblox_user(int(rows[0]["id"]))
+    except httpx.RequestError:
+        raise HTTPException(status_code=503, detail="Roblox API에 연결할 수 없습니다.")
+
+
 # =====================================================
 # 6. 데이터 모델
 # =====================================================
 
 class EmployeeCreateRequest(BaseModel):
-    employee_number: str = Field(
-        min_length=1,
-        max_length=30
-    )
-
-    roblox_user_id: int = Field(gt=0)
+    employee_number: Optional[str] = Field(default=None, min_length=1, max_length=30)
+    roblox_user_id: Optional[int] = Field(default=None, gt=0)
+    roblox_username: Optional[str] = Field(default=None, min_length=3, max_length=20)
 
     department: Optional[str] = None
 
@@ -297,12 +330,29 @@ async def create_employee(
             detail="올바르지 않은 재직 상태입니다."
         )
 
-    roblox_user = await get_roblox_user(
-        request.roblox_user_id
-    )
+    if request.roblox_user_id:
+        roblox_user = await get_roblox_user(request.roblox_user_id)
+    elif request.roblox_username:
+        roblox_user = await get_roblox_user_by_username(request.roblox_username)
+    else:
+        raise HTTPException(status_code=400, detail="Roblox 닉네임을 입력하세요.")
+
+    if request.employee_number:
+        employee_number = request.employee_number.strip()
+    else:
+        current = await supabase_get(
+            "employees",
+            {"select": "employee_number", "order": "id.desc", "limit": "500"}
+        )
+        numeric_numbers = [
+            int(row["employee_number"])
+            for row in current
+            if str(row.get("employee_number", "")).isdigit()
+        ]
+        employee_number = f"{max(numeric_numbers, default=0) + 1:03d}"
 
     employee_data = {
-        "employee_number": request.employee_number,
+        "employee_number": employee_number,
         "roblox_user_id": roblox_user["roblox_user_id"],
         "employee_name": roblox_user["username"],
         "department": request.department,
@@ -352,6 +402,22 @@ async def get_employees(
 # =====================================================
 # 9. 특정 직원 조회
 # =====================================================
+
+@app.get("/api/v1/employees/search")
+async def search_employees(q: str, authenticated: bool = Depends(require_api_key)):
+    query = q.strip().casefold()
+    if len(query) < 2:
+        raise HTTPException(status_code=400, detail="검색어는 2자 이상 입력하세요.")
+    employees = await supabase_get(
+        "employees", {"select": "*", "order": "id.asc", "limit": "500"}
+    )
+    matches = [
+        employee for employee in employees
+        if query in str(employee.get("employee_name") or "").casefold()
+        or query == str(employee.get("employee_number") or "").casefold()
+    ]
+    return {"success": True, "count": len(matches), "employees": matches}
+
 
 @app.get("/api/v1/employees/{employee_number}")
 async def get_employee(
@@ -552,14 +618,15 @@ async def create_link_code(
     flow: str,
     discord_user_id: Optional[str] = None,
     roblox_user_id: Optional[int] = None,
-    roblox_username: Optional[str] = None
+    roblox_username: Optional[str] = None,
+    custom_code: Optional[str] = None
 ):
     expires_at = (
         datetime.now(timezone.utc) + timedelta(minutes=10)
     ).isoformat()
 
     for _ in range(5):
-        code = new_link_code()
+        code = custom_code or new_link_code()
         try:
             rows = await supabase_insert(
                 "roblox_link_codes",
@@ -886,6 +953,7 @@ async def finalize_roblox_link(
         "roblox_user_id": roblox_user_id,
         "roblox_username": roblox_user["username"],
         "employee_found": bool(employees),
+        "employee": employees[0] if employees else None,
         "group_role_assigned": role_assigned,
         "group_role_message": role_assignment_note
     }
@@ -962,6 +1030,67 @@ async def discord_link_confirm(
         request.discord_user_id,
         int(code_row["roblox_user_id"])
     )
+
+
+class ProfileLinkStartRequest(BaseModel):
+    discord_user_id: str = Field(min_length=1, max_length=32)
+    roblox_username: str = Field(min_length=3, max_length=20)
+
+
+@app.post("/api/v1/roblox/link/profile/start")
+async def profile_link_start(request: ProfileLinkStartRequest, authenticated: bool = Depends(require_api_key)):
+    user = await get_roblox_user_by_username(request.roblox_username)
+    alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+    code = "HRC-" + "".join(secrets.choice(alphabet) for _ in range(8))
+    row = await create_link_code(
+        flow="profile_bio",
+        discord_user_id=request.discord_user_id,
+        roblox_user_id=user["roblox_user_id"],
+        roblox_username=user["username"],
+        custom_code=code
+    )
+    return {"success": True, "code": row["code"], "roblox_username": user["username"], "expires_in_seconds": 600}
+
+
+class ProfileLinkConfirmRequest(BaseModel):
+    code: str = Field(min_length=8, max_length=20)
+    discord_user_id: str = Field(min_length=1, max_length=32)
+
+
+@app.post("/api/v1/roblox/link/profile/confirm")
+async def profile_link_confirm(request: ProfileLinkConfirmRequest, authenticated: bool = Depends(require_api_key)):
+    code = request.code.strip().upper()
+    rows = await supabase_get(
+        "roblox_link_codes",
+        {"select": "*", "code": f"eq.{code}", "flow": "eq.profile_bio",
+         "discord_user_id": f"eq.{request.discord_user_id}", "used_at": "is.null", "limit": "1"}
+    )
+    if not rows:
+        raise HTTPException(status_code=400, detail="인증 코드가 없거나 만료되었습니다.")
+    row = rows[0]
+    expiry = datetime.fromisoformat(row["expires_at"].replace("Z", "+00:00"))
+    if expiry <= datetime.now(timezone.utc):
+        raise HTTPException(status_code=400, detail="인증 코드가 만료되었습니다.")
+    user = await get_roblox_user(int(row["roblox_user_id"]))
+    if code not in (user.get("description") or "").upper():
+        raise HTTPException(status_code=400, detail="Roblox 프로필 소개란에서 인증 코드를 찾을 수 없습니다.")
+    consumed = await consume_link_code(code)
+    if not consumed or consumed.get("flow") != "profile_bio":
+        raise HTTPException(status_code=400, detail="인증 코드가 이미 사용되었거나 만료되었습니다.")
+    return await finalize_roblox_link(request.discord_user_id, int(row["roblox_user_id"]))
+
+
+@app.post("/api/v1/roblox/link/cancel")
+async def roblox_link_cancel(discord_user_id: str, authenticated: bool = Depends(require_api_key)):
+    links = await supabase_get(
+        "roblox_account_links",
+        {"select": "discord_user_id", "discord_user_id": f"eq.{discord_user_id}", "limit": "1"}
+    )
+    if not links:
+        raise HTTPException(status_code=404, detail="연결된 Roblox 계정이 없습니다.")
+    await supabase_delete("roblox_account_links", {"discord_user_id": f"eq.{discord_user_id}"})
+    await supabase_patch("employees", {"discord_user_id": f"eq.{discord_user_id}"}, {"discord_user_id": None})
+    return {"success": True, "message": "계정 연결을 해제했습니다. 직원 정보는 유지됩니다."}
 
 
 @app.get("/api/v1/roblox/link/status")
@@ -1081,7 +1210,7 @@ async def root():
     return {
         "success": True,
         "service": "Hana Railroad Corporation API",
-        "version": "1.4.0",
+        "version": "1.5.0",
         "status": "running"
     }
 
