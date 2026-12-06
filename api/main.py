@@ -198,6 +198,7 @@ async def get_roblox_user(roblox_user_id: int):
             response = await client.get(
                 f"{ROBLOX_API_URL}/{roblox_user_id}"
             )
+
         if response.status_code == 404:
             raise HTTPException(
                 status_code=404,
@@ -437,7 +438,8 @@ async def create_employee(
         "roblox_user_id": roblox_user["roblox_user_id"],
         "employee_name": roblox_user["username"],
         "department": request.department,
-        "position": request.position.strip(),        "grade": request.grade,
+        "position": request.position.strip(),
+        "grade": request.grade,
         "discord_user_id": request.discord_user_id,
         "employment_status": request.employment_status
     }
@@ -647,7 +649,8 @@ async def verify_employee(
             "employee": employee
         }
 
-    return {        "success": True,
+    return {
+        "success": True,
         "verified": True,
         "message": "하나철도공사 직원 인증에 성공했습니다.",
         "employee": employee
@@ -846,7 +849,8 @@ async def assign_roblox_group_role(
             or []
         )
 
-        if not isinstance(memberships, list):            print(
+        if not isinstance(memberships, list):
+            print(
                 "[HRC Roblox] Unexpected membership response fields:",
                 list(membership_data.keys())
             )
@@ -1047,6 +1051,7 @@ async def finalize_roblox_link(
         "group_role_message": role_assignment_note
     }
 
+
 @app.post("/api/v1/roblox/link/discord/start")
 async def discord_link_start(
     request: DiscordLinkStartRequest,
@@ -1244,7 +1249,8 @@ async def database_check(
     employees = await supabase_get(
         "employees",
         {
-            "select": "employee_number",            "limit": "1"
+            "select": "employee_number",
+            "limit": "1"
         }
     )
 
