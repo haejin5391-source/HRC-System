@@ -500,7 +500,7 @@ class EmployeeMatchView(discord.ui.View):
         self.add_item(EmployeeMatchSelect(self))
 
 
-async def apply_department_profile(guild: discord.Guild, employee: dict):
+async def apply_department_profile(guild: discord.Guild, employee: dict, authentication_number=None):
     discord_id = employee.get("discord_user_id")
     if not discord_id:
         return "Discord 계정이 연동되지 않아 닉네임과 역할은 변경하지 않았습니다."
@@ -512,7 +512,11 @@ async def apply_department_profile(guild: discord.Guild, employee: dict):
     dept = employee.get("department") or ""
     code = DEPARTMENT_CODES.get(dept)
     username = employee.get("employee_name") or "Roblox"
-    number = employee.get("employee_number") or ""
+    number = (
+        str(authentication_number).zfill(3)
+        if authentication_number is not None
+        else str(employee.get("employee_number") or "")
+    )
     prefix = f"[하나철도공사] {f'({code}) ' if code else ''}"
     suffix = f"ㆍ{number}"
     # Discord 닉네임은 최대 32자이므로 직원번호를 보존하고 Roblox 이름만 줄입니다.
@@ -544,9 +548,43 @@ async def apply_department_profile(guild: discord.Guild, employee: dict):
     return f"Discord 닉네임을 **{nickname}**으로 변경했습니다."
 
 
+async def apply_authenticated_profile(
+    guild: discord.Guild,
+    discord_user_id: str,
+    roblox_username: str,
+    authentication_number,
+    employee: dict = None
+):
+    if employee:
+        employee_data = dict(employee)
+        employee_data["discord_user_id"] = str(discord_user_id)
+        employee_data["employee_name"] = roblox_username
+        return await apply_department_profile(
+            guild,
+            employee_data,
+            authentication_number
+        )
+
+    try:
+        member = guild.get_member(int(discord_user_id)) or await guild.fetch_member(int(discord_user_id))
+    except (discord.NotFound, discord.Forbidden, ValueError):
+        return "인증은 완료됐지만 Discord 서버에서 사용자를 찾지 못해 별명을 변경하지 못했습니다."
+
+    number = str(authentication_number).zfill(3)
+    prefix = "[하나철도공사] "
+    suffix = f"ㆍ{number}"
+    available = max(1, 32 - len(prefix) - len(suffix))
+    nickname = f"{prefix}{roblox_username[:available]}{suffix}"
+    try:
+        await member.edit(nick=nickname, reason="하나철도공사 Roblox 계정 인증 순번 동기화")
+    except discord.Forbidden:
+        return "인증은 완료됐지만 봇의 역할 위치 또는 별명 변경 권한 때문에 별명을 변경하지 못했습니다."
+    return f"Discord 별명을 **{nickname}**으로 변경했습니다."
+
+
 # =====================================================
 # 9. /직원등록 - 닉네임 입력 + 드롭다운
-# =====================================================
+
 
 DEPARTMENTS = [
     "경영본부", "경영기획부", "경영지원본부", "인사총무부",
@@ -1011,8 +1049,14 @@ async def roblox_link_confirm(interaction: discord.Interaction, code: str):
         return
 
     profile_sync = ""
-    if interaction.guild and data.get("employee"):
-        profile_sync = await apply_department_profile(interaction.guild, data["employee"])
+    if interaction.guild:
+        profile_sync = await apply_authenticated_profile(
+            interaction.guild,
+            str(interaction.user.id),
+            data.get("roblox_username", "Roblox"),
+            data.get("authentication_number", 0),
+            data.get("employee")
+        )
 
     embed = discord.Embed(
         title="Roblox 계정 연동 완료",
@@ -1149,9 +1193,12 @@ class ProfileLinkView(discord.ui.View):
 
         employee = data.get("employee") or {}
         sync_message = ""
-        if interaction.guild and employee:
-            sync_message = await apply_department_profile(
+        if interaction.guild:
+            sync_message = await apply_authenticated_profile(
                 interaction.guild,
+                str(interaction.user.id),
+                data.get("roblox_username", "Roblox"),
+                data.get("authentication_number", 0),
                 employee
             )
 
@@ -1160,8 +1207,9 @@ class ProfileLinkView(discord.ui.View):
             description=(
                 f"**Roblox 사용자:** {data.get('roblox_username', '-')}\n"
                 f"**Roblox 고유 ID:** {data.get('roblox_user_id', '-')}\n"
+                f"**인증 순번:** {int(data.get('authentication_number', 0)):03d}\n"
                 f"**하나철도공사 직원번호:** {employee.get('employee_number', '직원 미등록')}\n"
-                f"{sync_message or '직원 정보가 없어 Discord 별명 자동 변경은 진행하지 않았습니다.'}"
+                f"{sync_message or 'Discord 별명 동기화를 확인하지 못했습니다.'}"
             ),
             color=discord.Color.green()
         )
