@@ -512,6 +512,15 @@ async def apply_department_profile(guild: discord.Guild, employee: dict, authent
     dept = employee.get("department") or ""
     code = DEPARTMENT_CODES.get(dept)
     username = employee.get("employee_name") or "Roblox"
+    if authentication_number is None and employee.get("discord_user_id"):
+        link_status, link_data = await api_request(
+            "GET",
+            "/api/v1/roblox/link/status?discord_user_id="
+            + quote(str(employee["discord_user_id"]), safe="")
+        )
+        if link_status == 200 and link_data.get("linked"):
+            authentication_number = link_data.get("authentication_number")
+
     number = (
         str(authentication_number).zfill(3)
         if authentication_number is not None
