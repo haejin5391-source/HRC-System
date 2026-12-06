@@ -1263,10 +1263,28 @@ async def roblox_link_status(
             "limit": "1"
         }
     )
+    authentication_number = None
+    if links:
+        auth_rows = await supabase_get(
+            "roblox_authentication_numbers",
+            {
+                "select": "authentication_number",
+                "roblox_user_id": f"eq.{links[0]['roblox_user_id']}",
+                "limit": "1"
+            }
+        )
+        if auth_rows:
+            authentication_number = int(auth_rows[0]["authentication_number"])
+
     return {
         "success": True,
         "linked": bool(links),
-        "link": links[0] if links else None
+        "link": links[0] if links else None,
+        "authentication_number": authentication_number,
+        "authentication_number_display": (
+            f"{authentication_number:03d}"
+            if authentication_number is not None else None
+        )
     }
 
 
