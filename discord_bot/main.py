@@ -202,7 +202,7 @@ def get_error_message(data: dict) -> str:
                 if value:
                     parts.append(f"{label}: {value}")
 
-        detail = "\\n".join(parts)
+        detail = "\n".join(parts)
 
     return str(detail)[:1800]
 
@@ -682,7 +682,7 @@ class EmployeeRegisterSelectView(discord.ui.View):
             )
         except Exception as error:
             await interaction.followup.send(
-                f"직원 중복 확인 실패: {error}\\n안전한 등록을 위해 신규 등록을 중단했습니다.",
+                f"직원 중복 확인 실패: {error}\n안전한 등록을 위해 신규 등록을 중단했습니다.",
                 ephemeral=True
             )
             return
@@ -691,7 +691,7 @@ class EmployeeRegisterSelectView(discord.ui.View):
             embed = employee_embed(existing_employee)
             embed.title = "이미 등록된 직원"
             embed.description = (
-                "해당 Roblox 계정 또는 Discord 계정은 이미 직원 명부에 등록되어 있습니다.\\n"
+                "해당 Roblox 계정 또는 Discord 계정은 이미 직원 명부에 등록되어 있습니다.\n"
                 "기존 직원 정보를 유지했으며 신규 등록은 진행하지 않았습니다."
             )
             embed.color = discord.Color.orange()
@@ -720,21 +720,21 @@ class EmployeeRegisterSelectView(discord.ui.View):
                     embed = employee_embed(existing_employee)
                     embed.title = "이미 등록된 직원"
                     embed.description = (
-                        "해당 계정은 이미 직원 명부에 등록되어 있습니다.\\n"
+                        "해당 계정은 이미 직원 명부에 등록되어 있습니다.\n"
                         "기존 직원 정보를 변경하거나 삭제하지 않았습니다."
                     )
                     embed.color = discord.Color.orange()
                     await interaction.followup.send(embed=embed, ephemeral=True)
                 else:
                     await interaction.followup.send(
-                        "이미 등록된 Roblox 계정 또는 Discord 계정입니다.\\n"
+                        "이미 등록된 Roblox 계정 또는 Discord 계정입니다.\n"
                         "신규 등록은 취소했습니다. /직원조회에서 기존 직원을 확인해 주세요.",
                         ephemeral=True
                     )
                 return
 
             await interaction.followup.send(
-                f"❌ 직원 등록 실패\\n{error_text}",
+                f"❌ 직원 등록 실패\n{error_text}",
                 ephemeral=True
             )
             return
@@ -1051,7 +1051,7 @@ class ProfileLinkModal(discord.ui.Modal, title="Roblox 프로필 인증"):
         )
         if status != 200:
             await interaction.followup.send(
-                f"인증 코드 발급 실패\\n{get_error_message(data)}",
+                f"인증 코드 발급 실패\n{get_error_message(data)}",
                 ephemeral=True
             )
             return
@@ -1068,11 +1068,11 @@ class ProfileLinkModal(discord.ui.Modal, title="Roblox 프로필 인증"):
         embed = discord.Embed(
             title="Roblox 프로필 인증 코드 발급 완료",
             description=(
-                f"**Roblox 계정:** {data.get('roblox_username', str(self.roblox_username))}\\n"
-                f"**인증 코드:** `{code}`\\n\\n"
-                "1. Roblox 프로필의 소개란(About)에 인증 코드를 입력하세요.\\n"
-                "2. 프로필을 저장하고 공개 상태인지 확인하세요.\\n"
-                "3. 아래 **인증 완료 확인** 버튼을 누르세요.\\n\\n"
+                f"**Roblox 계정:** {data.get('roblox_username', str(self.roblox_username))}\n"
+                f"**인증 코드:** `{code}`\n\n"
+                "1. Roblox 프로필의 소개란(About)에 인증 코드를 입력하세요.\n"
+                "2. 프로필을 저장하고 공개 상태인지 확인하세요.\n"
+                "3. 아래 **인증 완료 확인** 버튼을 누르세요.\n\n"
                 "인증 코드는 10분 후 만료됩니다. 프로필 소개란에서 인증이 끝나면 코드를 삭제해도 됩니다."
             ),
             color=discord.Color.blurple()
@@ -1142,7 +1142,7 @@ class ProfileLinkView(discord.ui.View):
         )
         if status != 200:
             await interaction.followup.send(
-                f"프로필 인증 실패\\n{get_error_message(data)}",
+                f"프로필 인증 실패\n{get_error_message(data)}",
                 ephemeral=True
             )
             return
@@ -1158,9 +1158,9 @@ class ProfileLinkView(discord.ui.View):
         embed = discord.Embed(
             title="Roblox 계정 인증 완료",
             description=(
-                f"**Roblox 사용자:** {data.get('roblox_username', '-')}\\n"
-                f"**Roblox 고유 ID:** {data.get('roblox_user_id', '-')}\\n"
-                f"**하나철도공사 직원번호:** {employee.get('employee_number', '직원 미등록')}\\n"
+                f"**Roblox 사용자:** {data.get('roblox_username', '-')}\n"
+                f"**Roblox 고유 ID:** {data.get('roblox_user_id', '-')}\n"
+                f"**하나철도공사 직원번호:** {employee.get('employee_number', '직원 미등록')}\n"
                 f"{sync_message or '직원 정보가 없어 Discord 별명 자동 변경은 진행하지 않았습니다.'}"
             ),
             color=discord.Color.green()
@@ -1184,10 +1184,10 @@ async def profile_link_panel(interaction: discord.Interaction):
     embed = discord.Embed(
         title="하나철도공사 · Roblox 계정 인증",
         description=(
-            "아래 버튼으로 인증을 진행하세요.\\n\\n"
-            "**① 인증 코드 발급** — Roblox 사용자 이름을 입력하고 코드를 받습니다.\\n"
-            "**② Roblox 프로필 수정** — 발급된 코드를 프로필 소개란(About)에 입력합니다.\\n"
-            "**③ 인증 완료 확인** — 프로필 저장 후 아래 버튼을 누릅니다.\\n\\n"
+            "아래 버튼으로 인증을 진행하세요.\n\n"
+            "**① 인증 코드 발급** — Roblox 사용자 이름을 입력하고 코드를 받습니다.\n"
+            "**② Roblox 프로필 수정** — 발급된 코드를 프로필 소개란(About)에 입력합니다.\n"
+            "**③ 인증 완료 확인** — 프로필 저장 후 아래 버튼을 누릅니다.\n\n"
             "인증 창은 10분 동안 유지됩니다."
         ),
         color=discord.Color.blurple()
@@ -1210,7 +1210,7 @@ async def roblox_link_cancel(interaction: discord.Interaction):
     endpoint = "/api/v1/roblox/link/cancel?discord_user_id=" + quote(str(interaction.user.id), safe="")
     status, data = await api_request("POST", endpoint)
     if status != 200:
-        await interaction.followup.send(f"연동 취소 실패\\n{get_error_message(data)}", ephemeral=True)
+        await interaction.followup.send(f"연동 취소 실패\n{get_error_message(data)}", ephemeral=True)
         return
     await interaction.followup.send(
         "Roblox 계정 연결을 해제했습니다. 직원 등록 정보는 유지됩니다.",
