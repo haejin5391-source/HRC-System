@@ -56,6 +56,7 @@ if not HR_ROLE_ID:
 # =====================================================
 
 intents = discord.Intents.default()
+intents.members = True
 
 bot = commands.Bot(
     command_prefix="!",
@@ -226,10 +227,17 @@ def employee_embed(employee: dict):
     )
 
     embed.add_field(
-        name="Roblox ID",
-        value=str(employee.get("roblox_user_id", "-")),
+        name="Roblox 닉네임",
+        value=employee.get("employee_name", "-"),
         inline=True
     )
+
+    if employee.get("discord_nickname"):
+        embed.add_field(
+            name="Discord 닉네임",
+            value=employee["discord_nickname"],
+            inline=True
+        )
 
     embed.add_field(
         name="소속 부서",
@@ -252,12 +260,6 @@ def employee_embed(employee: dict):
     embed.add_field(
         name="재직 상태",
         value=employee.get("employment_status", "-"),
-        inline=True
-    )
-
-    embed.add_field(
-        name="Discord ID",
-        value=employee.get("discord_user_id") or "-",
         inline=True
     )
 
@@ -396,7 +398,106 @@ async def on_ready():
 
 
 # =====================================================
-# 8. /직원등록 - 한국어 모달 + 드롭다운
+# 8. 직원 닉네임 검색 및 프로필 동기화
+# =====================================================
+
+# =====================================================
+# 직원 닉네임 검색 및 Discord 프로필 동기화
+# =====================================================
+
+DEPARTMENT_CODES = {
+    "경영본부": "MD",
+    "경영지원본부": "CSD",
+    "여객사업본부": "PBD",
+    "물류사업본부": "LBD",
+    "기술안전본부": "EASD",
+    "감사실": "AO",
+    "홍보실": "PRO"
+}
+
+DEPARTMENT_ROLE_NAMES = {
+    "경영본부": "경영본부 | Management Division",
+    "경영지원본부": "경영지원본부 | Corporate Support Division",
+    "여객사업본부": "여객사업본부 | Passenger Business Division",
+    "물류사업본부": "물류사업본부 | Logistics Business Division",
+    "기술안전본부": "기술안전본부 | Engineering and Safety Division",
+    "감사실": "감사실 | Audit Office",
+    "홍보실": "홍보실 | Public Relations Office"
+}
+
+
+async def find_employee_matches(guild: discord.Guild, query: str):
+    status, data = await api_request("GET", "/api/v1/employees")
+    if status != 200:
+        raise RuntimeError(get_error_message(data))
+    needle = query.strip().casefold()
+    employees = data.get("employees", [])
+    matches = []
+    for employee in employees:
+        discord_name = None
+        discord_id = employee.get("discord_user_id")
+        if discord_id:
+            try:
+                member = guild.get_member(int(discord_id))
+                if member is None:
+                    member = await guild.fetch_member(int(discord_id))
+                discord_name = member.display_name
+            except (discord.NotFound, discord.Forbidden, ValueError):
+                discord_name = None
+        roblox_name = employee.get("employee_name") or ""
+        employee["discord_nickname"] = discord_name
+        if (needle in roblox_name.casefold()
+            or (discord_name and needle in discord_name.casefold())
+            or needle == str(employee.get("employee_number", "")).casefold()):
+            matches.append(employee)
+    return matches
+
+
+async def apply_department_profile(guild: discord.Guild, employee: dict):
+    discord_id = employee.get("discord_user_id")
+    if not discord_id:
+        return "Discord 계정이 연동되지 않아 닉네임과 역할은 변경하지 않았습니다."
+    try:
+        member = guild.get_member(int(discord_id)) or await guild.fetch_member(int(discord_id))
+    except (discord.NotFound, discord.Forbidden, ValueError):
+        return "연동된 Discord 사용자를 서버에서 찾지 못했습니다."
+
+    dept = employee.get("department") or ""
+    code = DEPARTMENT_CODES.get(dept)
+    username = employee.get("employee_name") or "Roblox"
+    number = employee.get("employee_number") or ""
+    prefix = f"[하나철도공사] {f'({code}) ' if code else ''}"
+    nickname = f"{prefix}{username}ㆍ{number}"
+    # Discord 닉네임은 최대 32자이므로 Roblox 이름을 필요한 만큼 줄입니다.
+    nickname = nickname[:32]
+    try:
+        await member.edit(nick=nickname, reason="하나철도공사 직원 정보 동기화")
+    except discord.Forbidden:
+        return "봇의 역할 위치 또는 닉네임 변경 권한을 확인해 주세요."
+
+    managed_names = set(DEPARTMENT_ROLE_NAMES.values())
+    desired_name = DEPARTMENT_ROLE_NAMES.get(dept)
+    roles_to_remove = [
+        role for role in member.roles
+        if role.name in managed_names and role.name != desired_name
+    ]
+    roles_to_add = []
+    if desired_name:
+        role = discord.utils.get(guild.roles, name=desired_name)
+        if role and role not in member.roles:
+            roles_to_add.append(role)
+    try:
+        if roles_to_remove:
+            await member.remove_roles(*roles_to_remove, reason="부서 변경")
+        if roles_to_add:
+            await member.add_roles(*roles_to_add, reason="부서 변경")
+    except discord.Forbidden:
+        return f"닉네임은 변경했지만 부서 역할을 변경하지 못했습니다. 역할 이름 확인: {desired_name or '해당 없음'}"
+    return f"Discord 닉네임을 **{nickname}**으로 변경했습니다."
+
+
+# =====================================================
+# 9. /직원등록 - 닉네임 입력 + 드롭다운
 # =====================================================
 
 DEPARTMENTS = [
@@ -417,44 +518,25 @@ EMPLOYMENT_STATUSES = ["재직", "휴직", "퇴직", "대기"]
 
 
 class EmployeeRegisterModal(discord.ui.Modal, title="하나철도공사 직원 등록"):
-    employee_number = discord.ui.TextInput(
-        label="직원번호",
-        placeholder="예: HRC-2026-001",
-        max_length=32,
+    roblox_username = discord.ui.TextInput(
+        label="Roblox 닉네임",
+        placeholder="예: yeydgdux",
+        max_length=20,
         required=True
     )
-    roblox_user_id = discord.ui.TextInput(
-        label="로블록스 사용자 ID",
-        placeholder="숫자로 된 Roblox 사용자 ID",
-        max_length=24,
-        required=True
-    )
-    discord_user_id = discord.ui.TextInput(
-        label="디스코드 사용자 ID (선택)",
-        placeholder="연결할 Discord 사용자 ID",
-        max_length=24,
-        required=False
-    )
+
+    def __init__(self, discord_member: discord.Member):
+        super().__init__()
+        self.discord_member = discord_member
 
     async def on_submit(self, interaction: discord.Interaction):
-        try:
-            roblox_id = int(str(self.roblox_user_id).strip())
-            if roblox_id <= 0:
-                raise ValueError
-        except ValueError:
-            await interaction.response.send_message(
-                "올바른 로블록스 사용자 ID를 입력해 주세요.",
-                ephemeral=True
-            )
-            return
-
         view = EmployeeRegisterSelectView(
-            employee_number=str(self.employee_number).strip(),
-            roblox_user_id=roblox_id,
-            discord_user_id=str(self.discord_user_id).strip() or None
+            roblox_username=str(self.roblox_username).strip(),
+            discord_user_id=str(self.discord_member.id)
         )
         await interaction.response.send_message(
-            "아래 항목을 드롭다운에서 선택한 뒤 **직원 등록**을 눌러주세요.",
+            f"등록 대상 Discord 사용자: **{self.discord_member.display_name}**\n"
+            "부서·직책·직급·재직 상태를 선택한 뒤 등록해 주세요.",
             view=view,
             ephemeral=True
         )
@@ -480,10 +562,9 @@ class EmployeeRegisterSelect(discord.ui.Select):
 
 
 class EmployeeRegisterSelectView(discord.ui.View):
-    def __init__(self, employee_number, roblox_user_id, discord_user_id):
+    def __init__(self, roblox_username, discord_user_id):
         super().__init__(timeout=300)
-        self.employee_number = employee_number
-        self.roblox_user_id = roblox_user_id
+        self.roblox_username = roblox_username
         self.discord_user_id = discord_user_id
         self.selections = {}
 
@@ -521,8 +602,7 @@ class EmployeeRegisterSelectView(discord.ui.View):
         await interaction.response.defer(ephemeral=True)
 
         payload = {
-            "employee_number": self.employee_number,
-            "roblox_user_id": self.roblox_user_id,
+            "roblox_username": self.roblox_username,
             "department": self.selections["department"],
             "position": self.selections["position"],
             "grade": self.selections["grade"],
@@ -567,14 +647,21 @@ class EmployeeRegisterSelectView(discord.ui.View):
 
 @bot.tree.command(
     name="직원등록",
-    description="한국어 입력 창을 열어 신규 직원을 등록합니다."
+    description="Roblox 닉네임과 Discord 닉네임으로 신규 직원을 등록합니다."
 )
 @app_commands.guild_only()
-async def employee_register(interaction: discord.Interaction):
+@app_commands.describe(
+    roblox_username="등록할 Roblox 닉네임",
+    discord_member="등록할 Discord 서버 사용자"
+)
+async def employee_register(
+    interaction: discord.Interaction,
+    roblox_username: str,
+    discord_member: discord.Member
+):
     if not await check_hr_permission(interaction):
         return
-
-    await interaction.response.send_modal(EmployeeRegisterModal())
+    await interaction.response.send_modal(EmployeeRegisterModal(discord_member))
 
 
 # =====================================================
