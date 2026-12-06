@@ -1328,7 +1328,7 @@ async def root():
     return {
         "success": True,
         "service": "Hana Railroad Corporation API",
-        "version": "1.5.2",
+        "version": "1.5.3",
         "status": "running"
     }
 
