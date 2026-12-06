@@ -17,7 +17,7 @@ from pydantic import BaseModel, Field
 app = FastAPI(
     title="Hana Railroad Corporation API",
     description="하나철도공사 통합 운영 API",
-    version="1.5.0"
+    version="1.5.1"
 )
 
 ROBLOX_API_URL = "https://users.roblox.com/v1/users"
@@ -250,23 +250,64 @@ async def get_roblox_user(roblox_user_id: int):
 async def get_roblox_user_by_username(username: str):
     username = username.strip()
     if not username:
-        raise HTTPException(status_code=400, detail="Roblox 닉네임을 입력하세요.")
+        raise HTTPException(
+            status_code=400,
+            detail="Roblox 닉네임을 입력하세요."
+        )
+
     try:
         async with httpx.AsyncClient(timeout=15.0) as client:
             response = await client.post(
                 "https://users.roblox.com/v1/usernames/users",
-                json={"usernames": [username], "excludeBannedUsers": False}
+                json={
+                    "usernames": [username],
+                    "excludeBannedUsers": False
+                }
             )
+
         if response.status_code == 429:
-            raise HTTPException(status_code=503, detail="Roblox API 요청이 많습니다. 잠시 후 다시 시도하세요.")
+            retry_after = response.headers.get("Retry-After")
+            message = "Roblox API 요청이 많습니다. 잠시 후 다시 시도하세요."
+            if retry_after and retry_after.isdigit():
+                message = f"Roblox API 요청이 많습니다. 약 {retry_after}초 후 다시 시도하세요."
+            raise HTTPException(status_code=503, detail=message)
+
         if not response.is_success:
-            raise HTTPException(status_code=502, detail="Roblox 닉네임 조회에 실패했습니다.")
+            raise HTTPException(
+                status_code=502,
+                detail="Roblox 닉네임 조회에 실패했습니다."
+            )
+
         rows = response.json().get("data") or []
         if not rows:
-            raise HTTPException(status_code=404, detail="해당 Roblox 닉네임을 찾을 수 없습니다.")
-        return await get_roblox_user(int(rows[0]["id"]))
+            raise HTTPException(
+                status_code=404,
+                detail="해당 Roblox 닉네임을 찾을 수 없습니다."
+            )
+
+        # 사용자명 검색 응답에 ID와 사용자명이 이미 포함되어 있으므로
+        # 동일 계정의 상세 조회 API를 다시 호출하지 않습니다.
+        row = rows[0]
+        roblox_user_id = int(row["id"])
+        resolved_username = row.get("name")
+
+        if not resolved_username:
+            raise HTTPException(
+                status_code=502,
+                detail="Roblox 닉네임 조회 결과가 올바르지 않습니다."
+            )
+
+        return {
+            "roblox_user_id": roblox_user_id,
+            "username": resolved_username,
+            "description": ""
+        }
+
     except httpx.RequestError:
-        raise HTTPException(status_code=503, detail="Roblox API에 연결할 수 없습니다.")
+        raise HTTPException(
+            status_code=503,
+            detail="Roblox API에 연결할 수 없습니다."
+        )
 
 
 # =====================================================
@@ -1210,7 +1251,7 @@ async def root():
     return {
         "success": True,
         "service": "Hana Railroad Corporation API",
-        "version": "1.5.0",
+        "version": "1.5.1",
         "status": "running"
     }
 
