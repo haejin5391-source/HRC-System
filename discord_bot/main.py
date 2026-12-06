@@ -197,8 +197,7 @@ def get_error_message(data: dict) -> str:
                 ("message", "상세 내용"),
                 ("details", "추가 정보"),
                 ("hint", "해결 힌트"),
-            ):
-                value = supabase_error.get(key)
+            ):                value = supabase_error.get(key)
                 if value:
                     parts.append(f"{label}: {value}")
 
@@ -397,8 +396,7 @@ async def on_ready():
 
 
 # =====================================================
-# 8. 직원 닉네임 검색 및 프로필 동기화
-# =====================================================
+# 8. 직원 닉네임 검색 및 프로필 동기화# =====================================================
 
 # =====================================================
 # 직원 닉네임 검색 및 Discord 프로필 동기화
@@ -597,8 +595,7 @@ class EmployeeRegisterSelect(discord.ui.Select):
         self.value_key = key
         super().__init__(
             placeholder=placeholder,
-            min_values=1,
-            max_values=1,
+            min_values=1,            max_values=1,
             options=[
                 discord.SelectOption(label=value, value=value)
                 for value in values
@@ -797,8 +794,7 @@ async def employee_grade_change(interaction: discord.Interaction, query: str, gr
     elif len(matches) > 1:
         await interaction.followup.send(
             "검색 결과가 여러 명입니다. 변경할 직원을 선택하세요.",
-            view=EmployeeMatchView(matches, {"grade": grade.value}), ephemeral=True
-        )
+            view=EmployeeMatchView(matches, {"grade": grade.value}), ephemeral=True        )
     else:
         employee = matches[0]
         status, data = await api_request("PATCH", "/api/v1/employees/" + quote(employee["employee_number"], safe=""), {"grade": grade.value})
@@ -961,54 +957,178 @@ async def roblox_link_confirm(interaction: discord.Interaction, code: str):
     await interaction.followup.send(embed=embed, ephemeral=True)
 
 
+class ProfileLinkModal(discord.ui.Modal, title="Roblox 프로필 인증"):
+    roblox_username = discord.ui.TextInput(
+        label="Roblox 사용자 이름",
+        placeholder="Roblox username 입력",
+        max_length=20,
+        required=True
+    )
+
+    def __init__(self, parent_view):
+        super().__init__()
+        self.parent_view = parent_view
+
+    async def on_submit(self, interaction: discord.Interaction):
+        await interaction.response.defer(ephemeral=True)
+        status, data = await api_request(
+            "POST",
+            "/api/v1/roblox/link/profile/start",
+            {
+                "discord_user_id": str(interaction.user.id),
+                "roblox_username": str(self.roblox_username).strip()
+            }
+        )
+        if status != 200:
+            await interaction.followup.send(
+                f"인증 코드 발급 실패\\n{get_error_message(data)}",
+                ephemeral=True
+            )
+            return
+
+        code = str(data.get("code") or "").strip().upper()
+        if not code:
+            await interaction.followup.send(
+                "API 응답에 인증 코드가 없습니다. 잠시 후 다시 시도해 주세요.",
+                ephemeral=True
+            )
+            return
+
+        self.parent_view.code = code
+        embed = discord.Embed(
+            title="Roblox 프로필 인증 코드 발급 완료",
+            description=(
+                f"**Roblox 계정:** {data.get('roblox_username', str(self.roblox_username))}\\n"
+                f"**인증 코드:** `{code}`\\n\\n"
+                "1. Roblox 프로필의 소개란(About)에 인증 코드를 입력하세요.\\n"
+                "2. 프로필을 저장하고 공개 상태인지 확인하세요.\\n"
+                "3. 아래 **인증 완료 확인** 버튼을 누르세요.\\n\\n"
+                "인증 코드는 10분 후 만료됩니다. 프로필 소개란에서 인증이 끝나면 코드를 삭제해도 됩니다."
+            ),
+            color=discord.Color.blurple()
+        )
+        embed.set_footer(
+            text="이 절차는 계정 소유 확인이며 Roblox 연령 제한을 변경하지 않습니다."
+        )
+        await interaction.followup.send(
+            embed=embed,
+            view=self.parent_view,
+            ephemeral=True
+        )
+
+
+class ProfileLinkView(discord.ui.View):
+    def __init__(self, owner_id: int):
+        super().__init__(timeout=600)
+        self.owner_id = owner_id
+        self.code = None
+
+    async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        if interaction.user.id != self.owner_id:
+            await interaction.response.send_message(
+                "이 인증 창은 명령어를 실행한 사용자만 사용할 수 있습니다.",
+                ephemeral=True
+            )
+            return False
+        return True
+
+    @discord.ui.button(
+        label="인증 코드 발급",
+        style=discord.ButtonStyle.primary,
+        emoji="🔑"
+    )
+    async def issue_code(
+        self,
+        interaction: discord.Interaction,
+        button: discord.ui.Button
+    ):
+        await interaction.response.send_modal(ProfileLinkModal(self))
+
+    @discord.ui.button(
+        label="인증 완료 확인",
+        style=discord.ButtonStyle.success,
+        emoji="✅"
+    )
+    async def confirm_code(
+        self,
+        interaction: discord.Interaction,
+        button: discord.ui.Button
+    ):
+        if not self.code:
+            await interaction.response.send_message(
+                "먼저 **인증 코드 발급**을 눌러 주세요.",
+                ephemeral=True
+            )
+            return
+
+        await interaction.response.defer(ephemeral=True)
+        status, data = await api_request(
+            "POST",
+            "/api/v1/roblox/link/profile/confirm",
+            {
+                "code": self.code,
+                "discord_user_id": str(interaction.user.id)
+            }
+        )
+        if status != 200:
+            await interaction.followup.send(
+                f"프로필 인증 실패\\n{get_error_message(data)}",
+                ephemeral=True
+            )
+            return
+
+        employee = data.get("employee") or {}
+        sync_message = ""
+        if interaction.guild and employee:
+            sync_message = await apply_department_profile(
+                interaction.guild,
+                employee
+            )
+
+        embed = discord.Embed(
+            title="Roblox 계정 인증 완료",
+            description=(
+                f"**Roblox 사용자:** {data.get('roblox_username', '-')}\\n"
+                f"**Roblox 고유 ID:** {data.get('roblox_user_id', '-')}\\n"
+                f"**하나철도공사 직원번호:** {employee.get('employee_number', '직원 미등록')}\\n"
+                f"{sync_message or '직원 정보가 없어 Discord 별명 자동 변경은 진행하지 않았습니다.'}"
+            ),
+            color=discord.Color.green()
+        )
+        await interaction.followup.send(embed=embed, ephemeral=True)
+        self.code = None
+        for child in self.children:
+            child.disabled = True
+        try:
+            await interaction.message.edit(view=self)
+        except (discord.NotFound, discord.Forbidden, discord.HTTPException):
+            pass
+
+
 @bot.tree.command(
-    name="프로필인증시작",
-    description="Roblox 프로필 소개란을 이용한 대체 계정 인증을 시작합니다."
+    name="프로필인증",
+    description="Roblox 프로필 소개란으로 계정 인증을 진행합니다."
 )
 @app_commands.guild_only()
-@app_commands.describe(roblox_username="인증할 Roblox 닉네임")
-async def profile_link_start(interaction: discord.Interaction, roblox_username: str):
-    await interaction.response.defer(ephemeral=True)
-    status, data = await api_request(
-        "POST",
-        "/api/v1/roblox/link/profile/start",
-        {"discord_user_id": str(interaction.user.id), "roblox_username": roblox_username.strip()}
+async def profile_link_panel(interaction: discord.Interaction):
+    embed = discord.Embed(
+        title="하나철도공사 · Roblox 계정 인증",
+        description=(
+            "아래 버튼으로 인증을 진행하세요.\\n\\n"
+            "**① 인증 코드 발급** — Roblox 사용자 이름을 입력하고 코드를 받습니다.\\n"
+            "**② Roblox 프로필 수정** — 발급된 코드를 프로필 소개란(About)에 입력합니다.\\n"
+            "**③ 인증 완료 확인** — 프로필 저장 후 아래 버튼을 누릅니다.\\n\\n"
+            "인증 창은 10분 동안 유지됩니다."
+        ),
+        color=discord.Color.blurple()
     )
-    if status != 200:
-        await interaction.followup.send(f"대체 인증 시작 실패\\n{get_error_message(data)}", ephemeral=True)
-        return
-    await interaction.followup.send(
-        f"**Roblox 계정:** {data.get('roblox_username', roblox_username)}\\n"
-        f"**인증 코드:** \\`{data.get('code')}\\`\\n\\n"
-        "Roblox 프로필 소개란(About)에 위 코드를 넣고 저장한 뒤 "
-        "**/프로필인증확인**을 실행하세요. 코드는 10분 후 만료됩니다.\\n"
-        "이 방식은 계정 연결만 확인하며 게임의 연령 제한을 변경하지 않습니다.",
+    embed.set_footer(text="HANA RAILROAD CORPORATION · ACCOUNT VERIFICATION")
+    await interaction.response.send_message(
+        embed=embed,
+        view=ProfileLinkView(interaction.user.id),
         ephemeral=True
     )
 
-@bot.tree.command(
-    name="프로필인증확인",
-    description="Roblox 프로필 소개란에 입력한 인증 코드를 확인합니다."
-)
-@app_commands.guild_only()
-@app_commands.describe(code="프로필인증시작에서 발급받은 HRC 코드")
-async def profile_link_confirm(interaction: discord.Interaction, code: str):
-    await interaction.response.defer(ephemeral=True)
-    status, data = await api_request(
-        "POST",
-        "/api/v1/roblox/link/profile/confirm",
-        {"code": code.strip().upper(), "discord_user_id": str(interaction.user.id)}
-    )
-    if status != 200:
-        await interaction.followup.send(f"프로필 인증 실패\\n{get_error_message(data)}", ephemeral=True)
-        return
-    sync_message = ""
-    if interaction.guild and data.get("employee"):
-        sync_message = await apply_department_profile(interaction.guild, data["employee"])
-    await interaction.followup.send(
-        f"Roblox 계정 **{data.get('roblox_username', '-')}** 연동이 완료되었습니다.\\n{sync_message}",
-        ephemeral=True
-    )
 
 @bot.tree.command(
     name="연동취소",
