@@ -938,18 +938,88 @@ async def roblox_link_confirm(interaction: discord.Interaction, code: str):
         )
         return
 
+    profile_sync = ""
+    if interaction.guild and data.get("employee"):
+        profile_sync = await apply_department_profile(interaction.guild, data["employee"])
+
     embed = discord.Embed(
         title="Roblox 계정 연동 완료",
         description=(
             f"Roblox 사용자: {data.get('roblox_username', '-')}\n"
             f"Roblox ID: {data.get('roblox_user_id', '-')}\n"
-            f"그룹 역할: {data.get('group_role_message', '확인 필요')}"
+            f"그룹 역할: {data.get('group_role_message', '확인 필요')}\n"
+            f"{profile_sync}"
         ),
         color=discord.Color.green()
     )
     await interaction.followup.send(embed=embed, ephemeral=True)
 
 
+@bot.tree.command(
+    name="프로필인증시작",
+    description="Roblox 프로필 소개란을 이용한 대체 계정 인증을 시작합니다."
+)
+@app_commands.guild_only()
+@app_commands.describe(roblox_username="인증할 Roblox 닉네임")
+async def profile_link_start(interaction: discord.Interaction, roblox_username: str):
+    await interaction.response.defer(ephemeral=True)
+    status, data = await api_request(
+        "POST",
+        "/api/v1/roblox/link/profile/start",
+        {"discord_user_id": str(interaction.user.id), "roblox_username": roblox_username.strip()}
+    )
+    if status != 200:
+        await interaction.followup.send(f"대체 인증 시작 실패\\n{get_error_message(data)}", ephemeral=True)
+        return
+    await interaction.followup.send(
+        f"**Roblox 계정:** {data.get('roblox_username', roblox_username)}\\n"
+        f"**인증 코드:** \\`{data.get('code')}\\`\\n\\n"
+        "Roblox 프로필 소개란(About)에 위 코드를 넣고 저장한 뒤 "
+        "**/프로필인증확인**을 실행하세요. 코드는 10분 후 만료됩니다.\\n"
+        "이 방식은 계정 연결만 확인하며 게임의 연령 제한을 변경하지 않습니다.",
+        ephemeral=True
+    )
+
+@bot.tree.command(
+    name="프로필인증확인",
+    description="Roblox 프로필 소개란에 입력한 인증 코드를 확인합니다."
+)
+@app_commands.guild_only()
+@app_commands.describe(code="프로필인증시작에서 발급받은 HRC 코드")
+async def profile_link_confirm(interaction: discord.Interaction, code: str):
+    await interaction.response.defer(ephemeral=True)
+    status, data = await api_request(
+        "POST",
+        "/api/v1/roblox/link/profile/confirm",
+        {"code": code.strip().upper(), "discord_user_id": str(interaction.user.id)}
+    )
+    if status != 200:
+        await interaction.followup.send(f"프로필 인증 실패\\n{get_error_message(data)}", ephemeral=True)
+        return
+    sync_message = ""
+    if interaction.guild and data.get("employee"):
+        sync_message = await apply_department_profile(interaction.guild, data["employee"])
+    await interaction.followup.send(
+        f"Roblox 계정 **{data.get('roblox_username', '-')}** 연동이 완료되었습니다.\\n{sync_message}",
+        ephemeral=True
+    )
+
+@bot.tree.command(
+    name="연동취소",
+    description="현재 Discord 계정과 연결된 Roblox 계정의 연동을 해제합니다."
+)
+@app_commands.guild_only()
+async def roblox_link_cancel(interaction: discord.Interaction):
+    await interaction.response.defer(ephemeral=True)
+    endpoint = "/api/v1/roblox/link/cancel?discord_user_id=" + quote(str(interaction.user.id), safe="")
+    status, data = await api_request("POST", endpoint)
+    if status != 200:
+        await interaction.followup.send(f"연동 취소 실패\\n{get_error_message(data)}", ephemeral=True)
+        return
+    await interaction.followup.send(
+        "Roblox 계정 연결을 해제했습니다. 직원 등록 정보는 유지됩니다.",
+        ephemeral=True
+    )
 @bot.tree.command(
     name="연동상태",
     description="현재 Discord 계정의 Roblox 연동 상태를 확인합니다."
