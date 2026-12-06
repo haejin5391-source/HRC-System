@@ -56,7 +56,6 @@ if not HR_ROLE_ID:
 # =====================================================
 
 intents = discord.Intents.default()
-intents.members = True
 
 bot = commands.Bot(
     command_prefix="!",
