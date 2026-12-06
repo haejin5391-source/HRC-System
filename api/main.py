@@ -999,15 +999,64 @@ async def finalize_roblox_link(
         if current_discord_id and str(current_discord_id) != discord_user_id:
             raise HTTPException(status_code=409, detail="직원 명부에 다른 Discord 계정이 이미 등록되어 있습니다.")
 
+    verified_at = datetime.now(timezone.utc).isoformat()
+
+    # 인증 순번은 연결 해제 후에도 유지되는 별도 영구 명부에서 관리합니다.
+    auth_rows = await supabase_get(
+        "roblox_authentication_numbers",
+        {
+            "select": "authentication_number",
+            "roblox_user_id": f"eq.{roblox_user_id}",
+            "limit": "1"
+        }
+    )
+
+    if auth_rows:
+        auth_row = auth_rows[0]
+    else:
+        try:
+            inserted_auth_rows = await supabase_insert(
+                "roblox_authentication_numbers",
+                {
+                    "roblox_user_id": roblox_user_id,
+                    "roblox_username": roblox_user["username"],
+                    "first_discord_user_id": discord_user_id,
+                    "first_verified_at": verified_at
+                }
+            )
+            auth_row = inserted_auth_rows[0] if inserted_auth_rows else None
+        except HTTPException:
+            # 같은 Roblox 계정의 동시 인증 요청으로 먼저 생성된 경우 기존 번호를 조회합니다.
+            auth_rows = await supabase_get(
+                "roblox_authentication_numbers",
+                {
+                    "select": "authentication_number",
+                    "roblox_user_id": f"eq.{roblox_user_id}",
+                    "limit": "1"
+                }
+            )
+            if not auth_rows:
+                raise
+            auth_row = auth_rows[0]
+
+    authentication_number = (
+        auth_row.get("authentication_number")
+        if isinstance(auth_row, dict) else None
+    )
+    if authentication_number is None:
+        raise HTTPException(
+            status_code=500,
+            detail="인증 순번을 확인할 수 없습니다. Supabase 인증 순번 설정을 확인하세요."
+        )
+
     link_data = {
         "discord_user_id": discord_user_id,
         "roblox_user_id": roblox_user_id,
         "roblox_username": roblox_user["username"],
-        "verified_at": datetime.now(timezone.utc).isoformat()
+        "verified_at": verified_at
     }
 
-    # 최초 인증 시에만 DB sequence가 인증 순번을 부여합니다.
-    # 재인증은 기존 순번과 최초 인증 시각을 유지합니다.
+    # 재인증은 연결 정보를 갱신하되, 최초 인증 순번은 영구 명부에 보존합니다.
     existing_link = (
         existing_discord[0] if existing_discord
         else existing_roblox[0] if existing_roblox
@@ -1018,7 +1067,7 @@ async def finalize_roblox_link(
         updated_links = await supabase_patch(
             "roblox_account_links",
             {"discord_user_id": f"eq.{discord_user_id}"},
-            {"roblox_username": roblox_user["username"]}
+            {"roblox_username": roblox_user["username"], "verified_at": verified_at}
         )
         link_row = updated_links[0] if updated_links else existing_link
     else:
@@ -1027,16 +1076,6 @@ async def finalize_roblox_link(
             link_data
         )
         link_row = inserted_links[0] if inserted_links else None
-
-    authentication_number = (
-        link_row.get("authentication_number")
-        if isinstance(link_row, dict) else None
-    )
-    if authentication_number is None:
-        raise HTTPException(
-            status_code=500,
-            detail="인증 순번을 확인할 수 없습니다. Supabase 인증 순번 설정을 확인하세요."
-        )
 
     # 직원으로 등록된 계정이면 직원 명부에도 Discord ID를 반영한다.
     employees = await supabase_patch(
