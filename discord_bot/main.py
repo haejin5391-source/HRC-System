@@ -516,9 +516,10 @@ async def apply_department_profile(guild: discord.Guild, employee: dict):
     username = employee.get("employee_name") or "Roblox"
     number = employee.get("employee_number") or ""
     prefix = f"[하나철도공사] {f'({code}) ' if code else ''}"
-    nickname = f"{prefix}{username}ㆍ{number}"
-    # Discord 닉네임은 최대 32자이므로 Roblox 이름을 필요한 만큼 줄입니다.
-    nickname = nickname[:32]
+    suffix = f"ㆍ{number}"
+    # Discord 닉네임은 최대 32자이므로 직원번호를 보존하고 Roblox 이름만 줄입니다.
+    available = max(1, 32 - len(prefix) - len(suffix))
+    nickname = f"{prefix}{username[:available]}{suffix}"
     try:
         await member.edit(nick=nickname, reason="하나철도공사 직원 정보 동기화")
     except discord.Forbidden:
