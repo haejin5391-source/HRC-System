@@ -17,7 +17,7 @@ from pydantic import BaseModel, Field
 app = FastAPI(
     title="Hana Railroad Corporation API",
     description="하나철도공사 통합 운영 API",
-    version="1.5.2"
+    version="1.5.3"
 )
 
 ROBLOX_API_URL = "https://users.roblox.com/v1/users"
@@ -1006,14 +1006,37 @@ async def finalize_roblox_link(
         "verified_at": datetime.now(timezone.utc).isoformat()
     }
 
-    if existing_discord:
-        await supabase_patch(
+    # 최초 인증 시에만 DB sequence가 인증 순번을 부여합니다.
+    # 재인증은 기존 순번과 최초 인증 시각을 유지합니다.
+    existing_link = (
+        existing_discord[0] if existing_discord
+        else existing_roblox[0] if existing_roblox
+        else None
+    )
+
+    if existing_link:
+        updated_links = await supabase_patch(
             "roblox_account_links",
             {"discord_user_id": f"eq.{discord_user_id}"},
-            {"roblox_username": roblox_user["username"], "verified_at": link_data["verified_at"]}
+            {"roblox_username": roblox_user["username"]}
         )
+        link_row = updated_links[0] if updated_links else existing_link
     else:
-        await supabase_insert("roblox_account_links", link_data)
+        inserted_links = await supabase_insert(
+            "roblox_account_links",
+            link_data
+        )
+        link_row = inserted_links[0] if inserted_links else None
+
+    authentication_number = (
+        link_row.get("authentication_number")
+        if isinstance(link_row, dict) else None
+    )
+    if authentication_number is None:
+        raise HTTPException(
+            status_code=500,
+            detail="인증 순번을 확인할 수 없습니다. Supabase 인증 순번 설정을 확인하세요."
+        )
 
     # 직원으로 등록된 계정이면 직원 명부에도 Discord ID를 반영한다.
     employees = await supabase_patch(
@@ -1045,6 +1068,8 @@ async def finalize_roblox_link(
         "discord_user_id": discord_user_id,
         "roblox_user_id": roblox_user_id,
         "roblox_username": roblox_user["username"],
+        "authentication_number": int(authentication_number),
+        "authentication_number_display": f"{int(authentication_number):03d}",
         "employee_found": bool(employees),
         "employee": employees[0] if employees else None,
         "group_role_assigned": role_assigned,
