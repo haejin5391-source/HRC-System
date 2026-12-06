@@ -17,7 +17,7 @@ from pydantic import BaseModel, Field
 app = FastAPI(
     title="Hana Railroad Corporation API",
     description="하나철도공사 통합 운영 API",
-    version="1.5.1"
+    version="1.5.2"
 )
 
 ROBLOX_API_URL = "https://users.roblox.com/v1/users"
@@ -198,7 +198,6 @@ async def get_roblox_user(roblox_user_id: int):
             response = await client.get(
                 f"{ROBLOX_API_URL}/{roblox_user_id}"
             )
-
         if response.status_code == 404:
             raise HTTPException(
                 status_code=404,
@@ -378,6 +377,47 @@ async def create_employee(
     else:
         raise HTTPException(status_code=400, detail="Roblox 닉네임을 입력하세요.")
 
+    # 기존 직원 중복 등록 방지: Roblox ID를 먼저 확인합니다.
+    existing_roblox_employee = await supabase_get(
+        "employees",
+        {
+            "select": "employee_number,employee_name,roblox_user_id,department,position,grade,employment_status",
+            "roblox_user_id": f"eq.{roblox_user['roblox_user_id']}",
+            "limit": "1"
+        }
+    )
+    if existing_roblox_employee:
+        existing = existing_roblox_employee[0]
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                "해당 Roblox 계정은 이미 직원으로 등록되어 있습니다. "
+                f"직원번호: {existing.get('employee_number')}, "
+                f"직원명: {existing.get('employee_name')}"
+            )
+        )
+
+    # Discord ID도 UNIQUE이므로 다른 직원에게 이미 연결되어 있는지 확인합니다.
+    if request.discord_user_id:
+        existing_discord_employee = await supabase_get(
+            "employees",
+            {
+                "select": "employee_number,employee_name,discord_user_id",
+                "discord_user_id": f"eq.{request.discord_user_id}",
+                "limit": "1"
+            }
+        )
+        if existing_discord_employee:
+            existing = existing_discord_employee[0]
+            raise HTTPException(
+                status_code=409,
+                detail=(
+                    "해당 Discord 계정은 이미 다른 직원에게 등록되어 있습니다. "
+                    f"직원번호: {existing.get('employee_number')}, "
+                    f"직원명: {existing.get('employee_name')}"
+                )
+            )
+
     if request.employee_number:
         employee_number = request.employee_number.strip()
     else:
@@ -397,16 +437,26 @@ async def create_employee(
         "roblox_user_id": roblox_user["roblox_user_id"],
         "employee_name": roblox_user["username"],
         "department": request.department,
-        "position": request.position.strip(),
-        "grade": request.grade,
+        "position": request.position.strip(),        "grade": request.grade,
         "discord_user_id": request.discord_user_id,
         "employment_status": request.employment_status
     }
 
-    result = await supabase_insert(
-        "employees",
-        employee_data
-    )
+    try:
+        result = await supabase_insert(
+            "employees",
+            employee_data
+        )
+    except HTTPException as error:
+        # 사전 조회 직후 동시에 등록된 경우에도 UNIQUE 오류를 알아보기 쉽게 반환합니다.
+        detail = error.detail if isinstance(error.detail, dict) else {}
+        supabase_error = detail.get("supabase_error", {}) if isinstance(detail, dict) else {}
+        if isinstance(supabase_error, dict) and supabase_error.get("code") == "23505":
+            raise HTTPException(
+                status_code=409,
+                detail="이미 등록된 직원 정보와 중복됩니다. 직원 명부에서 Roblox ID와 Discord ID를 확인하세요."
+            )
+        raise
 
     return {
         "success": True,
@@ -597,8 +647,7 @@ async def verify_employee(
             "employee": employee
         }
 
-    return {
-        "success": True,
+    return {        "success": True,
         "verified": True,
         "message": "하나철도공사 직원 인증에 성공했습니다.",
         "employee": employee
@@ -797,8 +846,7 @@ async def assign_roblox_group_role(
             or []
         )
 
-        if not isinstance(memberships, list):
-            print(
+        if not isinstance(memberships, list):            print(
                 "[HRC Roblox] Unexpected membership response fields:",
                 list(membership_data.keys())
             )
@@ -999,7 +1047,6 @@ async def finalize_roblox_link(
         "group_role_message": role_assignment_note
     }
 
-
 @app.post("/api/v1/roblox/link/discord/start")
 async def discord_link_start(
     request: DiscordLinkStartRequest,
@@ -1197,8 +1244,7 @@ async def database_check(
     employees = await supabase_get(
         "employees",
         {
-            "select": "employee_number",
-            "limit": "1"
+            "select": "employee_number",            "limit": "1"
         }
     )
 
@@ -1251,7 +1297,7 @@ async def root():
     return {
         "success": True,
         "service": "Hana Railroad Corporation API",
-        "version": "1.5.1",
+        "version": "1.5.2",
         "status": "running"
     }
 
