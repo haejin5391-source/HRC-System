@@ -197,7 +197,8 @@ def get_error_message(data: dict) -> str:
                 ("message", "상세 내용"),
                 ("details", "추가 정보"),
                 ("hint", "해결 힌트"),
-            ):                value = supabase_error.get(key)
+            ):
+                value = supabase_error.get(key)
                 if value:
                     parts.append(f"{label}: {value}")
 
